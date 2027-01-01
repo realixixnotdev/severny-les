@@ -52799,6 +52799,7 @@ float lampShadow(int i,vec3 p,vec3 n) {
       });
       const raisedWrist = highGrip(1e-3, -0.06, 0.095), wheelAxis = V2(0, 0, 1), wrist = V2(), shoulder = V2(), delta = V2(), hinge = V2(), point = V2(), e = V2(), dir = V2(), qx = new THREE.Quaternion(), gearQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(-1.22, 0.04, 0.18, "YXZ"));
       const leverQ = new THREE.Quaternion(), leverAxes = new THREE.Euler();
+      const perfHandEuler = new THREE.Euler(), perfHandQ = new THREE.Quaternion(), perfHandOffset = new THREE.Vector3(), perfRimQ = new THREE.Quaternion();
       function updateArms(progress, angle, hub, knob, state, brakeHandle, leverAngle) {
         const motion = state.gripMotion, reach = state.hbReach;
         leverQ.setFromEuler(leverAxes.set(leverAngle - pi * 0.5, -0.33, 0.06, "XYZ"));
@@ -52852,9 +52853,9 @@ float lampShadow(int i,vec3 p,vec3 n) {
               } else if (!_grabbed) {
                 const _hc = _vrD.handCalib || { ox: 0, oy: -0.025, oz: 0.04, rx: -0.45, ry: 0.16, rz: 0.24 };
                 hand2.quaternion.set(_hs.qx, _hs.qy, _hs.qz, _hs.qw);
-                const _fixE = new THREE.Euler(_hc.rx, side * -_hc.ry, side * _hc.rz, "YXZ");
+                const _fixE = perfHandEuler.set(_hc.rx, side * -_hc.ry, side * _hc.rz, "YXZ");
                 hand2.quaternion.multiply(new THREE.Quaternion().setFromEuler(_fixE));
-                const _offV = new THREE.Vector3(side * _hc.ox, _hc.oy, _hc.oz).applyQuaternion(hand2.quaternion);
+                const _offV = perfHandOffset.set(side * _hc.ox, _hc.oy, _hc.oz).applyQuaternion(hand2.quaternion);
                 hand2.position.set(_hs.x + _offV.x, _hs.y + _offV.y, _hs.z + _offV.z);
                 const _curl = Math.max(_hs.grip, _hs.trigger * 0.6);
                 hand2.morphTargetInfluences[0] = Math.max(0, Math.min(1, 0.92 * (1 - _curl)));
@@ -65201,7 +65202,7 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
       wc.updateMatrixWorld();
       cam.updateMatrixWorld();
     }
-    const skyBase = new T.Color(), sortedLights = [];
+    const skyBase = new T.Color(), sortedLights = [], perfNearest = [], perfLampRanks = new Float64Array(6);
     const darkLampSlots = Array.from({ length: 6 }, (_, i) => new T.Vector4(0, 4096, 4096 + 32 * i, -1));
     const curvedMaterials = /* @__PURE__ */ new Set();
     if (lastLantern) world.traverse((o) => {
@@ -66027,7 +66028,9 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
             if (stickX && !state.stickSteer) state.stickSteer = stickX;
           }
 
-          state.prevButtons[side] = btns.map((b) => !!(b?.pressed || (b?.value ?? 0) > 0.5));
+          const perfPrev = state.prevButtons[side] || (state.prevButtons[side] = []);
+          perfPrev.length = btns.length;
+          for (let i = 0; i < btns.length; i++) { const b = btns[i]; perfPrev[i] = !!(b?.pressed || (b?.value ?? 0) > 0.5); }
 
           const grabHeld = pressed(1);
           const gs = state.grab[side];
@@ -66376,7 +66379,9 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
             try { state.hooks?.restartGrid?.(); } catch {}
           }
           // Pressing BOTH B and Y together exits VR back to flat menu
-          const _bothBY = !!((state.session?.inputSources || []).filter((sc) => sc.gamepad?.buttons?.[5]?.pressed).length >= 2);
+          let perfBY = 0;
+          for (const sc of (state.session?.inputSources || [])) if (sc.gamepad?.buttons?.[5]?.pressed && ++perfBY === 2) break;
+          const _bothBY = perfBY >= 2;
           if (_bothBY) {
             state.crashCooldown = 1.2;
             state.wheelAngle = 0;
@@ -66740,11 +66745,17 @@ function updateScene(st) {
           sortedLights.push(lamp);
         }
       }
-      const rankLamp = (L) => {
-        const back = L.z + s;
-        return abs(back) + (back > 70 ? forwardLampExtra * 2.7 : 0);
-      };
-      sortedLights.sort((a, b) => rankLamp(a) - rankLamp(b) || b.z - a.z);
+      perfNearest.length = 0;
+      for (const lamp of sortedLights) {
+        const back = lamp.z + s, rank = abs(back) + (back > 70 ? forwardLampExtra * 2.7 : 0);
+        let at = perfNearest.length;
+        while (at > 0 && (rank < perfLampRanks[at - 1] || (rank === perfLampRanks[at - 1] && lamp.z > perfNearest[at - 1].z))) at--;
+        if (at >= 6) continue;
+        for (let j = Math.min(5, perfNearest.length); j > at; j--) { perfNearest[j] = perfNearest[j - 1]; perfLampRanks[j] = perfLampRanks[j - 1]; }
+        perfNearest[at] = lamp; perfLampRanks[at] = rank;
+      }
+      sortedLights.length = perfNearest.length;
+      for (let i = 0; i < perfNearest.length; i++) sortedLights[i] = perfNearest[i];
       while (sortedLights.length < 6) sortedLights.push(darkLampSlots[sortedLights.length]);
       const sceneLamps = endless ? sortedLights : darkLampSlots;
       for (let i = 0; i < 6; i++) {
@@ -80778,6 +80789,7 @@ float lampShadow(int i,vec3 p,vec3 n) {
       });
       const raisedWrist = highGrip(1e-3, -0.06, 0.095), wheelAxis = V2(0, 0, 1), wrist = V2(), shoulder = V2(), delta = V2(), hinge = V2(), point = V2(), e = V2(), dir = V2(), qx = new THREE.Quaternion(), gearQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(-1.22, 0.04, 0.18, "YXZ"));
       const leverQ = new THREE.Quaternion(), leverAxes = new THREE.Euler();
+      const perfHandEuler = new THREE.Euler(), perfHandQ = new THREE.Quaternion(), perfHandOffset = new THREE.Vector3(), perfRimQ = new THREE.Quaternion();
       function updateArms(progress, angle, hub, knob, state, brakeHandle, leverAngle) {
         const motion = state.gripMotion, reach = state.hbReach;
         leverQ.setFromEuler(leverAxes.set(leverAngle - pi * 0.5, -0.33, 0.06, "XYZ"));
@@ -88818,7 +88830,7 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
       wc.updateMatrixWorld();
       cam.updateMatrixWorld();
     }
-    const skyBase = new T.Color(), sortedLights = [];
+    const skyBase = new T.Color(), sortedLights = [], perfNearest = [], perfLampRanks = new Float64Array(6);
     const darkLampSlots = Array.from({ length: 6 }, (_, i) => new T.Vector4(0, 4096, 4096 + 32 * i, -1));
     const curvedMaterials = /* @__PURE__ */ new Set();
     if (lastLantern) world.traverse((o) => {
@@ -88855,11 +88867,17 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
       lightUniforms.fogSamples.value = detail.fog ? 2 : 6;
       sortedLights.length = 0;
       for (const lamp of allLamps) if (!lamp.disabled) sortedLights.push(lamp);
-      const rankLamp = (L) => {
-        const back = L.z + s;
-        return abs(back) + (back > 70 ? forwardLampExtra * 2.7 : 0);
-      };
-      sortedLights.sort((a, b) => rankLamp(a) - rankLamp(b) || b.z - a.z);
+      perfNearest.length = 0;
+      for (const lamp of sortedLights) {
+        const back = lamp.z + s, rank = abs(back) + (back > 70 ? forwardLampExtra * 2.7 : 0);
+        let at = perfNearest.length;
+        while (at > 0 && (rank < perfLampRanks[at - 1] || (rank === perfLampRanks[at - 1] && lamp.z > perfNearest[at - 1].z))) at--;
+        if (at >= 6) continue;
+        for (let j = Math.min(5, perfNearest.length); j > at; j--) { perfNearest[j] = perfNearest[j - 1]; perfLampRanks[j] = perfLampRanks[j - 1]; }
+        perfNearest[at] = lamp; perfLampRanks[at] = rank;
+      }
+      sortedLights.length = perfNearest.length;
+      for (let i = 0; i < perfNearest.length; i++) sortedLights[i] = perfNearest[i];
       while (sortedLights.length < 6) sortedLights.push(darkLampSlots[sortedLights.length]);
       for (let i = 0; i < 6; i++) {
         const L = lightUniforms.lamps.value[i].copy(sortedLights[i]);

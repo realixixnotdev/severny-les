@@ -807,7 +807,9 @@
             if (stickX && !state.stickSteer) state.stickSteer = stickX;
           }
 
-          state.prevButtons[side] = btns.map((b) => !!(b?.pressed || (b?.value ?? 0) > 0.5));
+          const perfPrev = state.prevButtons[side] || (state.prevButtons[side] = []);
+          perfPrev.length = btns.length;
+          for (let i = 0; i < btns.length; i++) { const b = btns[i]; perfPrev[i] = !!(b?.pressed || (b?.value ?? 0) > 0.5); }
 
           const grabHeld = pressed(1);
           const gs = state.grab[side];
@@ -1156,7 +1158,9 @@
             try { state.hooks?.restartGrid?.(); } catch {}
           }
           // Pressing BOTH B and Y together exits VR back to flat menu
-          const _bothBY = !!((state.session?.inputSources || []).filter((sc) => sc.gamepad?.buttons?.[5]?.pressed).length >= 2);
+          let perfBY = 0;
+          for (const sc of (state.session?.inputSources || [])) if (sc.gamepad?.buttons?.[5]?.pressed && ++perfBY === 2) break;
+          const _bothBY = perfBY >= 2;
           if (_bothBY) {
             state.crashCooldown = 1.2;
             state.wheelAngle = 0;
