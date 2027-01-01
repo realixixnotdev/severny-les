@@ -53045,6 +53045,11 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
         }
       }
       forwardGears(c, input, h2);
+      if (input.manualShift && c.gear >= 1 && c.gear <= 4) {
+        const _gLim = [0, 40 / 3.6, 70 / 3.6, 110 / 3.6, 150 / 3.6][c.gear];
+        if (c.u >= _gLim) { throttle = 0; c.gas = 0; }
+        else if (c.u > _gLim - 1.5) throttle *= Math.max(0, (_gLim - c.u) / 1.5);
+      }
       const reverse = c.gear < 0;
       c.gas = respond(c.gas, throttle, throttle > c.gas ? 7 : 13, h2);
       c.brake = respond(c.brake, braking, 16, h2);
@@ -59252,7 +59257,7 @@ ${phoneLayout ? `   vec3 through=outside+cameraScatter(uv,drops.xy+slope*.58,str
     }
     let userYaw = 0, lookUp = 0, userRoll = 0, peek = false, offline = false;
     let inspectMirror = 0;
-    const renderer = new T.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true, powerPreference: "high-performance", alpha: true });
+    const renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: false, powerPreference: "high-performance", alpha: true });
     document.getElementById("stage").append(renderer.domElement);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = T.PCFShadowMap;
@@ -60715,9 +60720,11 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
           });
           renderer.xr.enabled = true;
           renderer.xr.setReferenceSpaceType("local");
-          if (renderer.xr.setFramebufferScaleFactor) renderer.xr.setFramebufferScaleFactor(0.56);
+          if (renderer.xr.setFramebufferScaleFactor) renderer.xr.setFramebufferScaleFactor(0.85);
           await renderer.xr.setSession(session);
           if (renderer.xr.setFoveation) renderer.xr.setFoveation(1);
+          try { if (session.supportedFrameRates?.includes?.(72)) session.updateTargetFrameRate?.(72); } catch {}
+          renderer.shadowMap.autoUpdate = false;
 
           state.session = session;
           state.refSpace = renderer.xr.getReferenceSpace();
@@ -60736,7 +60743,7 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
           // Add soft fill lights so real 3D driver gloves/arms pop clearly in Quest 3
           for (const L of state.cabinLights) room.add(L);
           // Diagnostic FPS HUD strip hidden for clean immersion
-          if (state.hudMesh) state.hudMesh.visible = false;
+          if (state.hudMesh) { state.hudMesh.visible = true; room.add(state.hudMesh); }
           if (state.radioPanel) room.add(state.radioPanel);
           if (state.pausePanel) room.add(state.pausePanel);
           if (!state.gearBadge) {
@@ -60908,7 +60915,30 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
         if (e.target && e.target.id === "vrBtn") toggle();
         if (e.target && e.target.id === "vrMusicBtn") document.getElementById("vrMusicDir")?.click();
       });
-      document.getElementById("vrMusicDir")?.addEventListener("change", (e) => {
+      function openMusicDB() {
+        return new Promise((res, rej) => {
+          const req = indexedDB.open("minus34_vr_music", 1);
+          req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains("tracks")) req.result.createObjectStore("tracks", { keyPath: "id", autoIncrement: true }); };
+          req.onsuccess = () => res(req.result);
+          req.onerror = () => rej(req.error);
+        });
+      }
+      (async () => {
+        try {
+          const db = await openMusicDB();
+          const tx = db.transaction("tracks", "readonly");
+          const rows = await new Promise((res, rej) => { const r = tx.objectStore("tracks").getAll(); r.onsuccess = () => res(r.result || []); r.onerror = () => rej(r.error); });
+          if (rows.length) {
+            rows.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+            const urls = rows.map((r) => URL.createObjectURL(r.blob));
+            const names = rows.map((r) => r.name);
+            setPlaylistTracks(urls, names);
+            const mb = document.getElementById("vrMusicBtn");
+            if (mb) mb.textContent = "🎵 Треков: " + rows.length;
+          }
+        } catch {}
+      })();
+      document.getElementById("vrMusicDir")?.addEventListener("change", async (e) => {
         const files = Array.from(e.target.files || [])
           .filter((f) => /\.(mp3|m4a|aac|ogg|wav|flac|opus)$/i.test(f.name))
           .sort((a, b) => a.name.localeCompare(b.name));
@@ -60918,7 +60948,15 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
         setPlaylistTracks(urls, names);
         const mb = document.getElementById("vrMusicBtn");
         if (mb) mb.textContent = "🎵 Треков: " + files.length;
-        say("Загружено треков в Pioneer: " + files.length, 3500);
+        say("Загружено и сохранено треков: " + files.length, 3500);
+        try {
+          const db = await openMusicDB();
+          const bufs = await Promise.all(files.map(async (f) => ({ name: f.name, blob: new Blob([await f.arrayBuffer()], { type: f.type || "audio/mpeg" }) })));
+          const tx = db.transaction("tracks", "readwrite");
+          const st = tx.objectStore("tracks");
+          st.clear();
+          for (const item of bufs) st.add(item);
+        } catch {}
       });
       if (new URLSearchParams(location.search).get("autovr") === "1") {
         const _sp = document.createElement("div");
@@ -61050,8 +61088,6 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
           wc.quaternion.identity();
           cam.position.set(0, 0, 0);
           cam.quaternion.identity();
-          vr.state.worldRig.updateMatrixWorld(true);
-          vr.state.seatRig.updateMatrixWorld(true);
           belowDash.visible = false;
           renderer.setScissorTest(false);
           renderer.setRenderTarget(vr.state.xrTarget);
@@ -61072,7 +61108,7 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
               c.projectionMatrixInverse.copy(c.projectionMatrix).invert();
             }
           }
-          if (xrCam && ((vr.state.vrFrameCount & 1) === 0)) {
+          if (xrCam && ((vr.state.vrFrameCount % 3) === 0)) {
             xrCam.updateMatrixWorld(true);
             try { cacheFog(xrCam); } catch {}
           }
@@ -64568,7 +64604,7 @@ ${phoneLayout ? `         for(int i=0;i<6;i++){
         recycled.lensKmh = driveClamp(recycled.lensKmh, prevKmh - 65 * stepSize, prevKmh + 65 * stepSize);
         tracker.push(recycled);
       }, stepSimulation = function(input) {
-        if (mode === "run" && manualShift && !desktopPad?.active) {
+        if (mode === "run" && manualShift && (vr.state.active || !desktopPad?.active)) {
           input = { ...input, manualShift: true, shiftStep: car.crashing ? 0 : pendingShift };
         }
         pendingShift = 0;

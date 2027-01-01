@@ -1,4 +1,4 @@
-// Standalone readable reference of the WebXR module embedded in minus-34.html
+// Standalone readable reference of the WebXR module
     const vr = (() => {
       const getBtn = () => document.getElementById("vrBtn");
       const getToast = () => document.getElementById("vrToast");
@@ -449,6 +449,9 @@
         drawCarSelector();
       }
 
+      function drawCarSelector() {}
+      function ensureGarageScene() {}
+      function drawGarageBoard() {}
       function drawRadioLcd() {
         const cx = state.radioLcdCtx;
         if (!cx || !state.radioLcdTex) return;
@@ -768,7 +771,8 @@
           // XR-standard Quest 3 Touch Plus mapping:
           // [0] Trigger, [1] Squeeze/Grip, [3] Thumbstick click, [4] A/X, [5] B/Y
           if (side === "right") {
-            throttle = Math.max(throttle, value(0), stickY < 0 ? -stickY : 0);
+            const _isMan = !!state.hooks?.getManual?.();
+            throttle = Math.max(throttle, value(0), (!_isMan && stickY < 0) ? -stickY : 0);
             if (pressed(4)) handbrake = 1;
             if (edge(5)) recenter();
             if (edge(3)) {
@@ -1045,14 +1049,12 @@
           } else if (cmd === "wipe") {
             try { state.hooks?.driverWipe?.(); } catch {}
           } else if (cmd === "switchTrack") {
-            const _base = location.pathname + location.search.replace(/([?&])(autovr|car)=[^&]*&?/g, "$1").replace(/[?&]$/, "");
-            const _sep = _base.includes("?") ? "&" : "?";
-            const _target = _base + _sep + "autovr=1&car=" + encodeURIComponent(state.carKind || "e34") + "#fire";
+            const _target = "./minus-34-fire.html?autovr=1&t=" + Date.now() + "&car=" + encodeURIComponent(state.carKind || "e34");
             const _s = state.session;
             say("Смена трассы…", 2500);
             setTimeout(() => {
               try { if (_s) _s.end().catch(() => {}); } catch {}
-              setTimeout(() => { location.href = _target; location.reload(); }, 450);
+              setTimeout(() => { location.replace(_target); }, 450);
             }, 60);
             return;
           } else if (cmd === "carToggle") {
@@ -1162,6 +1164,19 @@
           }
         }
         if (state.crashCooldown > 0) state.crashCooldown -= dt;
+        if (state.gearCtx && state.gearTex) {
+          const _cG = state.hooks?.getCar?.();
+          const _mG = !!state.hooks?.getManual?.();
+          const _gV = _cG?.gear < 0 ? 'R' : (_cG?.gear > 0 ? String(_cG.gear) : 'N');
+          const _txt = (_mG ? 'MT · ' : 'AT · ') + _gV;
+          if (_txt !== state.lastGearTxt) {
+            state.lastGearTxt = _txt;
+            const x = state.gearCtx; x.clearRect(0,0,256,80); x.fillStyle = _mG ? 'rgba(32,18,8,0.88)' : 'rgba(10,14,20,0.78)'; x.fillRect(0,0,256,80);
+            x.strokeStyle = _mG ? '#ffb574' : '#64748b'; x.lineWidth = 4; x.strokeRect(2,2,252,76);
+            x.fillStyle = _mG ? '#ffb574' : '#cbd5e1'; x.font = 'bold 42px monospace'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(_txt, 128, 42);
+            state.gearTex.needsUpdate = true;
+          }
+        }
 
         // Update tiny in-VR diagnostic HUD strip (~12 Hz)
         state.fpsCount++;
@@ -1214,9 +1229,11 @@
           });
           renderer.xr.enabled = true;
           renderer.xr.setReferenceSpaceType("local");
-          if (renderer.xr.setFramebufferScaleFactor) renderer.xr.setFramebufferScaleFactor(0.56);
+          if (renderer.xr.setFramebufferScaleFactor) renderer.xr.setFramebufferScaleFactor(0.85);
           await renderer.xr.setSession(session);
           if (renderer.xr.setFoveation) renderer.xr.setFoveation(1);
+          try { if (session.supportedFrameRates?.includes?.(72)) session.updateTargetFrameRate?.(72); } catch {}
+          renderer.shadowMap.autoUpdate = false;
 
           state.session = session;
           state.refSpace = renderer.xr.getReferenceSpace();
@@ -1235,9 +1252,17 @@
           // Add soft fill lights so real 3D driver gloves/arms pop clearly in Quest 3
           for (const L of state.cabinLights) room.add(L);
           // Diagnostic FPS HUD strip hidden for clean immersion
-          if (state.hudMesh) state.hudMesh.visible = false;
+          if (state.hudMesh) { state.hudMesh.visible = true; room.add(state.hudMesh); }
           if (state.radioPanel) room.add(state.radioPanel);
           if (state.pausePanel) room.add(state.pausePanel);
+          if (!state.gearBadge) {
+            const gc = document.createElement('canvas'); gc.width = 256; gc.height = 80;
+            state.gearCtx = gc.getContext('2d'); state.gearTex = new T.CanvasTexture(gc);
+            const gm = new T.Mesh(new T.PlaneGeometry(0.11, 0.036), new T.MeshBasicMaterial({ map: state.gearTex, transparent: true, opacity: 0.94, depthTest: false }));
+            gm.position.set(driverAxisX, 1.035, -0.49); gm.rotation.x = -0.25; gm.renderOrder = 955;
+            state.gearBadge = gm;
+          }
+          room.add(state.gearBadge);
 
           if (state.sorentoRoot) room.add(state.sorentoRoot);
           const _urlCar = new URLSearchParams(location.search).get("car");
@@ -1363,6 +1388,7 @@
         if (state.hudMesh) room.remove(state.hudMesh);
         if (state.radioPanel) room.remove(state.radioPanel);
         if (state.pausePanel) room.remove(state.pausePanel);
+        if (state.gearBadge) room.remove(state.gearBadge);
         state.carSelectOpen = false;
         state.garageOpen = false;
         if (state.carSelectPanel) room.remove(state.carSelectPanel);
@@ -1398,7 +1424,30 @@
         if (e.target && e.target.id === "vrBtn") toggle();
         if (e.target && e.target.id === "vrMusicBtn") document.getElementById("vrMusicDir")?.click();
       });
-      document.getElementById("vrMusicDir")?.addEventListener("change", (e) => {
+      function openMusicDB() {
+        return new Promise((res, rej) => {
+          const req = indexedDB.open("minus34_vr_music", 1);
+          req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains("tracks")) req.result.createObjectStore("tracks", { keyPath: "id", autoIncrement: true }); };
+          req.onsuccess = () => res(req.result);
+          req.onerror = () => rej(req.error);
+        });
+      }
+      (async () => {
+        try {
+          const db = await openMusicDB();
+          const tx = db.transaction("tracks", "readonly");
+          const rows = await new Promise((res, rej) => { const r = tx.objectStore("tracks").getAll(); r.onsuccess = () => res(r.result || []); r.onerror = () => rej(r.error); });
+          if (rows.length) {
+            rows.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+            const urls = rows.map((r) => URL.createObjectURL(r.blob));
+            const names = rows.map((r) => r.name);
+            setPlaylistTracks(urls, names);
+            const mb = document.getElementById("vrMusicBtn");
+            if (mb) mb.textContent = "🎵 Треков: " + rows.length;
+          }
+        } catch {}
+      })();
+      document.getElementById("vrMusicDir")?.addEventListener("change", async (e) => {
         const files = Array.from(e.target.files || [])
           .filter((f) => /\.(mp3|m4a|aac|ogg|wav|flac|opus)$/i.test(f.name))
           .sort((a, b) => a.name.localeCompare(b.name));
@@ -1408,7 +1457,15 @@
         setPlaylistTracks(urls, names);
         const mb = document.getElementById("vrMusicBtn");
         if (mb) mb.textContent = "🎵 Треков: " + files.length;
-        say("Загружено треков в Pioneer: " + files.length, 3500);
+        say("Загружено и сохранено треков: " + files.length, 3500);
+        try {
+          const db = await openMusicDB();
+          const bufs = await Promise.all(files.map(async (f) => ({ name: f.name, blob: new Blob([await f.arrayBuffer()], { type: f.type || "audio/mpeg" }) })));
+          const tx = db.transaction("tracks", "readwrite");
+          const st = tx.objectStore("tracks");
+          st.clear();
+          for (const item of bufs) st.add(item);
+        } catch {}
       });
       if (new URLSearchParams(location.search).get("autovr") === "1") {
         const _sp = document.createElement("div");
