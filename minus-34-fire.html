@@ -51378,18 +51378,24 @@ float lampShadow(int i,vec3 p,vec3 n) {
         }
         return lo;
       }
-      function sample(j, v, x, xyz, relief, profile, lo = column(x)) {
+      function sample(j, v, x, xyz, relief, profile, lo = column(x), out) {
         const p = clamp2((x - xs[lo]) / (xs[lo + 1] - xs[lo]));
         const i = j * cols + lo, k = i + cols;
-        const h0 = relief[i] + p * (relief[i + 1] - relief[i]), h1 = relief[k] + p * (relief[k + 1] - relief[k]);
         const a0 = i * 3 + 1, a1 = k * 3 + 1;
         const y0 = xyz[a0] + p * (xyz[a0 + 3] - xyz[a0]), y1 = xyz[a1] + p * (xyz[a1 + 3] - xyz[a1]);
+        if (out === false) return y0 + v * (y1 - y0);
+        const h0 = relief[i] + p * (relief[i + 1] - relief[i]), h1 = relief[k] + p * (relief[k + 1] - relief[k]);
         const n = 8 * j, e = n + (x >= 0 ? 5 : 4), edge = profile[e] + v * (profile[e + 8] - profile[e]);
         const a = profile[n] + v * (profile[n + 8] - profile[n]);
         const b = profile[n + 1] + v * (profile[n + 9] - profile[n + 1]);
         const d = profile[n + 2] + v * (profile[n + 10] - profile[n + 2]);
         const rut = bell2((Math.abs(x - a) - 0.783) / 0.18) + 0.57 * bell2((Math.abs(x - b) - 0.803) / 0.215) + 0.5 * bell2((Math.abs(x - d) - 0.764) / 0.221);
-        return { height: h0 + v * (h1 - h0), worldHeight: y0 + v * (y1 - y0), rut: Math.min(1, rut), edge };
+        if (!out) out = {};
+        out.height = h0 + v * (h1 - h0);
+        out.worldHeight = y0 + v * (y1 - y0);
+        out.rut = Math.min(1, rut);
+        out.edge = edge;
+        return out;
       }
       return streamRoad();
       function streamRoad() {
@@ -51551,16 +51557,16 @@ float lampShadow(int i,vec3 p,vec3 n) {
           relief: new Float32Array(2 * cols),
           profile: new Float32Array(16)
         };
-        update.surface = (s, x) => {
+        update.surface = (s, x, out) => {
           const f = (s - start) * steps, key = Math.floor(f), id = Math.floor(key / span), t = slot(id);
-          if (t.id === id && t.row === lines) return sample(key - id * span + 1, f - key, x, t.xyz, t.relief, t.profile);
+          if (t.id === id && t.row === lines) return sample(key - id * span + 1, f - key, x, t.xyz, t.relief, t.profile, column(x), out);
           const lo = column(x);
           if (key !== probe.key || lo !== probe.lo) {
             for (let j = 0; j < 2; j++) writeRow(j, start + (key + j) / steps, probe.xyz, probe.relief, probe.profile, lo, lo + 2);
             probe.key = key;
             probe.lo = lo;
           }
-          return sample(0, f - key, x, probe.xyz, probe.relief, probe.profile, lo);
+          return sample(0, f - key, x, probe.xyz, probe.relief, probe.profile, lo, out);
         };
         update.reflect = reflectClouds;
         update.rebase = rebase;
@@ -52798,14 +52804,14 @@ float lampShadow(int i,vec3 p,vec3 n) {
         return { hand: hand2, jacket, side };
       });
       const raisedWrist = highGrip(1e-3, -0.06, 0.095), wheelAxis = V2(0, 0, 1), wrist = V2(), shoulder = V2(), delta = V2(), hinge = V2(), point = V2(), e = V2(), dir = V2(), qx = new THREE.Quaternion(), gearQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(-1.22, 0.04, 0.18, "YXZ"));
-      const leverQ = new THREE.Quaternion(), leverAxes = new THREE.Euler();
+      const leverQ = new THREE.Quaternion(), leverAxes = new THREE.Euler(), handGrip = {};
       const perfHandEuler = new THREE.Euler(), perfHandQ = new THREE.Quaternion(), perfHandOffset = new THREE.Vector3(), perfRimQ = new THREE.Quaternion();
       function updateArms(progress, angle, hub, knob, state, brakeHandle, leverAngle) {
         const motion = state.gripMotion, reach = state.hbReach;
         leverQ.setFromEuler(leverAxes.set(leverAngle - pi * 0.5, -0.33, 0.06, "XYZ"));
         const change = curve2(0, 0.33, progress) * (1 - curve2(0.67, 1, progress));
         for (const { hand: hand2, jacket, side } of arms) {
-          const pose = gripPose(angle, side, motion);
+          const pose = gripPose(angle, side, motion, handGrip);
           const oneHand = side < 0 ? curve2(0, 1, state.leftHold ?? max2(reach, change)) : 0;
           const turn = pose.pitch + (state.leftGrip - pose.pitch) * oneHand;
           const release = pose.release * (1 - oneHand);
@@ -56621,13 +56627,13 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
       c.hbLift = smoothEdge(1, 2, c.hbPhase);
       const hold = c.hbReach > 0 || c.shift >= 0;
       if (hold && c.leftHold < 1) {
-        const base = gripPose(before, -1, 0).pitch;
+        const base = gripPose(before, -1, 0, physicsGrip).pitch;
         c.leftGrip = mix(base, c.leftGrip, smoothEdge(0, 1, c.leftHold));
       }
       c.leftHold = hold ? 1 : max(0, c.leftHold - h2 / 0.16);
       if (c.leftHold > 0) c.leftGrip = driveClamp(c.leftGrip - rimStep, -1.67, 1.72);
-      else c.leftGrip = gripPose(c.angle, -1, 0).pitch;
-      const turn = c.delta, cb = cos(c.body), sb = sin(c.body);
+      else c.leftGrip = gripPose(c.angle, -1, 0, physicsGrip).pitch;
+      const turn = c.delta, turnTangent = Math.tan(turn), cb = cos(c.body), sb = sin(c.body);
       const ratio = reverse ? 10.3 : gearRatios[c.gear], cut = c.shift < 0 ? 1 : 1 - 0.73 * bell(c.shift, 0.49, 0.195);
       const rearSpin = 0.5 * (c.wheels[2].rolling + c.wheels[3].rolling);
       c.rpm = respond(c.rpm, max(860 + sin(c.t * 11) * 14, min(6750, abs(rearSpin) * 30.15 * ratio + max(0, 1 - spd / 6) * c.gas * 1660)), 14, h2);
@@ -56642,7 +56648,7 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
       for (let i = 0; i < 4; i++) {
         const w2 = c.wheels[i], front = i < 2, b = w2.b, z = w2.z;
         const wx = c.x + cb * b + sb * z, ws = c.s + cb * z - sb * b, off = wx - roadX(ws);
-        const edge = typeof roadSurface === "function" ? roadSurface(ws, off) : null;
+        const edge = typeof roadSurface === "function" ? roadSurface(ws, off, roadWheelSample) : null;
         const beyond = abs(off) - (edge?.edge ?? 4.86);
         const loose = smoothEdge(-1.16, 0.19, beyond), deep = smoothEdge(-0.17, 0.8, beyond);
         const rut = edge ? edge.rut : bell(abs(off) - 0.78, 0, 0.26);
@@ -56655,7 +56661,7 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
         pack += deep * 0.25;
         w2.deep = loose;
         bank = max(bank, deep);
-        const steerAngle = front ? Math.atan2(Math.tan(turn), 1 - b * Math.tan(turn) / driveWB) : 0;
+        const steerAngle = front ? Math.atan2(turnTangent, 1 - b * turnTangent / driveWB) : 0;
         const sn = sin(steerAngle), cs = cos(steerAngle), across = c.v + c.yawRate * z, forward = c.u - c.yawRate * b;
         const long = forward * cs + across * sn, lat = across * cs - forward * sn;
         const fz = max(420, mass * ((front ? rearDist : frontDist) * 9.81 + (front ? -1 : 1) * 0.52 * c.az) / driveWB * 0.5 - w2.side * mass * 0.52 * c.ax / (front ? 2.77 : 3.18));
@@ -56877,7 +56883,8 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
       const p = abs(a);
       return Math.sign(a) * (upperGrip(min(p, 3.55)) - 0.025 + max(0, p - 3.55));
     }
-    function gripPose(a, side, motion) {
+    function gripPose(a, side, motion, target) {
+      const result = target || {};
       const p = abs(a), up = a * side >= 0;
       let pitch, release = 0;
       if (p <= 3.55) {
@@ -56897,7 +56904,9 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
         else pitch = up ? upperGrip(3.55) - 2.36 + q : -1.06 + 1.9 * f;
         if (pulling === up) release = 4 * f * (1 - f);
       }
-      return { pitch, release: release * motion };
+      result.pitch = pitch;
+      result.release = release * motion;
+      return result;
     }
     function headDynamics(c, impact, side, arm, closing, h2) {
       const intensity = smoothEdge(1.7, 9, c.speed) * smoothEdge(0.12, 1, abs(c.v));
@@ -57074,7 +57083,7 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
         const s = roadStation(m), approach = roadStation(m - 25);
         for (const side of [-1, 1]) {
           const offset = side * (roadSurface(s, side).edge + 0.525), x = roadX(s) + offset;
-          const y = roadSurface(s, offset).worldHeight;
+          const y = roadHeight(s, offset);
           const yaw = Math.atan2(roadX(approach) - x, s - approach);
           sites.push({ m, s, side, x, y, z: -s, yaw });
         }
@@ -57089,11 +57098,11 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
     function makeMarkerMotion(markers, write, capacity = markers.length) {
       const { sin: sin2, cos: cos2, hypot, min: min2, max: max2, abs: abs2, exp: exp2 } = Math;
       const down = new Uint8Array(capacity), moving = [];
-      const up = new T.Vector3(0, 1, 0);
-      const snow = (x, s) => roadSurface(s, x - roadX(s)).worldHeight;
+      const up = new T.Vector3(0, 1, 0), motionQ = new T.Quaternion(), motionCorner = new T.Vector3();
+      const snow = (x, s) => roadHeight(s, x - roadX(s));
       let count = 0, lastX, lastS, lastYaw;
       function stand(p, i) {
-        write(i, p.x, p.y, p.z, new T.Quaternion().setFromAxisAngle(up, p.yaw));
+        write(i, p.x, p.y, p.z, motionQ.setFromAxisAngle(up, p.yaw));
       }
       function reset() {
         down.fill(0);
@@ -57186,14 +57195,14 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
             m.landed = true;
           }
         }
-        const q = new T.Quaternion().setFromAxisAngle(m.axis, m.theta).multiply(m.yaw);
+        const q = motionQ.setFromAxisAngle(m.axis, m.theta).multiply(m.yaw);
         const done = m.landed && m.slide < 0.012 && m.lift === 0;
         let y = snow(m.x, m.s);
         if (m.theta > 0.6 || m.landed) {
           const dx = sin2(m.theta) * m.tx, ds = sin2(m.theta) * m.ts, dy = cos2(m.theta);
           const release = m.landed ? 1 : min2(1, (m.theta - 0.6) / max2(0.1, min2(0.55, stop - 0.6)));
           let support = -Infinity;
-          const corner = new T.Vector3(), samples = done ? 24 : m.landed ? 12 : 4;
+          const corner = motionCorner, samples = done ? 24 : m.landed ? 12 : 4;
           for (let i = 0; i < 4; i++) {
             corner.set(i & 1 ? 0.0625 : -0.0625, 0, i & 2 ? 0.026 : -0.026).applyQuaternion(q);
             const x = m.x + corner.x, s = m.s - corner.z;
@@ -57216,6 +57225,8 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
         lastYaw = yaw;
         let lo = 0, hi = markers.length;
         const start = min2(s, s0) - 2.55, end = max2(s, s0) + 2.55;
+        const minX = min2(x0, x) - 2.55, maxX = max2(x0, x) + 2.55;
+        let sweeps = 0;
         while (lo < hi) {
           const mid = lo + hi >> 1;
           if (markers[mid].s < start) lo = mid + 1;
@@ -57223,8 +57234,8 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
         }
         for (let i = lo; i < markers.length && markers[i].s <= end; i++) {
           const p = markers[i];
-          if (down[i] || p.x < min2(x0, x) - 2.55 || p.x > max2(x0, x) + 2.55) continue;
-          const n = max2(1, Math.ceil((hypot(x - x0, s - s0) + 2.55 * abs2(yaw - a0)) / 0.075));
+          if (down[i] || p.x < minX || p.x > maxX) continue;
+          const n = sweeps || (sweeps = max2(1, Math.ceil((hypot(x - x0, s - s0) + 2.55 * abs2(yaw - a0)) / 0.075)));
           for (let j = 1; j <= n && !down[i]; j++) {
             const f = j / n, a = a0 + (yaw - a0) * f;
             strike(i, car, cos2(a), sin2(a), p.x - x0 - (x - x0) * f, p.s - s0 - (s - s0) * f);
@@ -57653,6 +57664,8 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
     ensureFixtures(0);
     const updRoad = buildRoad(T, world, roadX, lightUniforms);
     const roadSurface = updRoad.surface;
+    const roadHeight = (s, x) => roadSurface(s, x, false);
+    const roadWheelSample = { height: 0, worldHeight: 0, rut: 0, edge: 0 }, physicsGrip = {};
     const updForest = buildForest(T, world, roadX, lightUniforms, outerWidening, roadSurface);
     const roadside = installDelineators(endless ? [] : layOutMarkers());
     roadside.ensure(0);
@@ -58289,7 +58302,7 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
           }
           const side = Math.sign(off);
           if (type !== 2) off += side * setback(s, side);
-          const y = roadSurface(s, off).worldHeight;
+          const y = roadHeight(s, off);
           const delta = type === 2 ? 0 : fireStrength(s, side) - fireStrength(s, -side);
           const data = [roadX(s) + off, y + lift, -s, width, height, rnd2() * 99, energy, delta];
           if (type === 0) {
@@ -58436,7 +58449,7 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
     })();
     const poleImpacts = (() => {
       const fallen = /* @__PURE__ */ new Map(), moving = /* @__PURE__ */ new Map(), dirty = /* @__PURE__ */ new Set();
-      const snow = (x, s) => roadSurface(s, x - roadX(s)).worldHeight;
+      const snow = (x, s) => roadHeight(s, x - roadX(s));
       const axis = V();
       let revision = -1;
       function upright(p) {
@@ -58666,7 +58679,7 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
           for (const a of [-0.305, 0, 0.305]) for (const b of [0.644, 0.91, 1.176]) for (const c of [0.01, 0.053]) {
             point.set(a, b, c).applyQuaternion(q);
             const s = -z - point.z, off = x + point.x - roadX(s);
-            y = max(y, roadSurface(s, off).worldHeight - point.y - 4e-3);
+            y = max(y, roadHeight(s, off) - point.y - 4e-3);
           }
         }
         mesh.setMatrixAt(i, matrix.compose(point.set(x, y, localZ(i, z)), q, scale));
@@ -58711,7 +58724,7 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
             const look = roadStation(m - 42);
             best = {
               x,
-              y: roadSurface(s, off).worldHeight,
+              y: roadHeight(s, off),
               z: -s,
               s,
               m,
@@ -59712,13 +59725,14 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
       const x = s + 130;
       return cool * (0.82 + 0.12 * cos(0.031 * x) + 0.06 * cos(0.078 * x));
     }
+    const paneGravity = 0.066 * Math.cos(paneTilt);
     function windscreenShear(out, x, y, radius, phase, gain, pressure, cross, t) {
       const slip = smoothEdge(108e-5, 353e-5, radius);
       const roof = smoothEdge(0.018, 0.404, y), lateral = (x - 0.31) / 0.763;
       const edge = Math.min(1, lateral * lateral);
       const wind = pressure * gain * (0.85 + 0.29 * roof + 0.15 * edge);
       const stick = 0.23 + 0.24 * sin(5.3 * t + phase + 32 * y) + 0.12 * sin(119 * y + phase + 13 * x);
-      const gravity = 0.066 * Math.cos(paneTilt) * Math.min(1.6, radius / 33e-4);
+      const gravity = paneGravity * Math.min(1.6, radius / 33e-4);
       const speed = slip * (0.32 * Math.max(0, wind - stick) - gravity);
       const slope = lateral * (0.36 - 0.18 * roof) + 0.84 * cross + 0.094 * sin(72 * y + phase) + 0.048 * sin(116 * x - 6 * t);
       out.x = speed * slope;
@@ -60185,7 +60199,7 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
               if (abs(p.vy) + abs(b.vy) < 0.011) continue;
               const dx = b.x - p.x, dy = b.y - p.y;
               if (dx * dx + dy * dy > (b.r + p.r) ** 2 * 0.81) continue;
-              const sum = p.r ** 3 + b.r ** 3, f = p.r ** 3 / sum;
+              const volume = p.r ** 3, sum = volume + b.r ** 3, f = volume / sum;
               b.x += f * (p.x - b.x);
               b.y += f * (p.y - b.y);
               b.vx = mix(b.vx, p.vx, f);
@@ -62315,7 +62329,7 @@ vec3 wetLight(vec3 point,vec3 ray,vec2 slope,vec3 fine,vec4 moist,float trace,fl
         magFilter: T.NearestFilter
       });
       u.lightMeter = { value: target.texture };
-      const diffuser = Array.from({ length: 6 }, () => new T.Vector4());
+      const diffuser = Array.from({ length: 6 }, () => new T.Vector4()), opticalPoint = V();
       const material = new T.ShaderMaterial({
         uniforms: {
           readRows: u.readRows,
@@ -62407,7 +62421,7 @@ vec4 sceneRead(sampler2D t,vec2 p){return texture2D(t,readUV(p));}
             diffuser[j].set(0, 0, 0, 0);
             continue;
           }
-          const v = lanternOpticalCentre(V(p.x, p.y + 0.055, p.z + renderOriginS)).applyMatrix4(wc.matrixWorldInverse), z = -v.z;
+          const v = lanternOpticalCentre(opticalPoint.set(p.x, p.y + 0.055, p.z + renderOriginS)).applyMatrix4(wc.matrixWorldInverse), z = -v.z;
           if (z <= 0.2 || z >= forwardLampRange) continue;
           const a = wc.projectionMatrix.elements[5] * 0.5 / z;
           const x = 0.5 + v.x * a / wc.aspect, y = 0.5 + v.y * a;
@@ -63877,19 +63891,18 @@ ${phoneLayout ? `   vec3 through=outside+cameraScatter(uv,drops.xy+slope*.58,str
           if (wet < 0.01) continue;
           contactS[cursor] = s;
           contactT[cursor] = st.t;
-          jets.array.set([
-            x,
-            roadLevel(s, lateral) + 0.04,
-            jetOrigin - s,
-            st.t - jetClock,
-            sb,
-            cb,
-            forward,
-            w2.side * wet,
-            across,
-            st.roadPitch,
-            st.roadRoll
-          ], cursor * 11);
+          const jet = jets.array, at = cursor * 11;
+          jet[at] = x;
+          jet[at + 1] = roadLevel(s, lateral) + 0.04;
+          jet[at + 2] = jetOrigin - s;
+          jet[at + 3] = st.t - jetClock;
+          jet[at + 4] = sb;
+          jet[at + 5] = cb;
+          jet[at + 6] = forward;
+          jet[at + 7] = w2.side * wet;
+          jet[at + 8] = across;
+          jet[at + 9] = st.roadPitch;
+          jet[at + 10] = st.roadRoll;
           cursor = (cursor + 1) % slots;
           until = st.t + 0.65 * lookFords.travel;
           jets.needsUpdate = true;
@@ -65202,7 +65215,7 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
       wc.updateMatrixWorld();
       cam.updateMatrixWorld();
     }
-    const skyBase = new T.Color(), sortedLights = [], perfNearest = [], perfLampRanks = new Float64Array(6);
+    const skyBase = new T.Color(), sortedLights = [], perfLampRanks = new Float64Array(6);
     const darkLampSlots = Array.from({ length: 6 }, (_, i) => new T.Vector4(0, 4096, 4096 + 32 * i, -1));
     const curvedMaterials = /* @__PURE__ */ new Set();
     if (lastLantern) world.traverse((o) => {
@@ -65400,7 +65413,7 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
           return tex;
         };
         const mats = [];
-        for (const md of (gltf.materials || [])) {
+        for (const md of (gltf.materials || vrEmpty)) {
           const pbr = md.pbrMetallicRoughness || {};
           const m = new T.MeshStandardMaterial({
             color: pbr.baseColorFactor ? new T.Color(pbr.baseColorFactor[0], pbr.baseColorFactor[1], pbr.baseColorFactor[2]) : new T.Color(1, 1, 1),
@@ -65446,7 +65459,7 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
           }
           return grp;
         };
-        const objs = (gltf.nodes || []).map((nd) => {
+        const objs = (gltf.nodes || vrEmpty).map((nd) => {
           const o = nd.mesh != null ? buildMesh(nd.mesh) : new T.Group();
           o.name = nd.name || "";
           if (nd.translation) o.position.set(nd.translation[0], nd.translation[1], nd.translation[2]);
@@ -65455,7 +65468,7 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
           return o;
         });
         for (let i = 0; i < objs.length; i++) {
-          const kids = gltf.nodes[i].children || [];
+          const kids = gltf.nodes[i].children || vrEmpty;
           for (const k of kids) objs[i].add(objs[k]);
         }
         const root = new T.Group();
@@ -65914,7 +65927,7 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
         state.guideRing.quaternion.copy(wheelTilt);
         state.guideRing.renderOrder = 999;
 
-        for (const side of ["left", "right"]) {
+        for (const side of vrSides) {
           const g = new T.Group();
           const ball = new T.Mesh(
             new T.TorusGeometry(0.017, 0.0022, 6, 24),
@@ -65947,6 +65960,58 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
         say("Вид откалиброван по центру", 2000);
       }
 
+      const vrEmpty = [], vrSides = ["left", "right"], vrRadioCommands = ["prev", "toggle", "next"];
+      const vrSeen = { left: false, right: false };
+      function vrPressed(buttons, i) {
+        return !!(buttons[i]?.pressed || (buttons[i]?.value ?? 0) > 0.45);
+      }
+      function vrValue(buttons, i) {
+        return Math.max(0, Math.min(1, buttons[i]?.value ?? (buttons[i]?.pressed ? 1 : 0)));
+      }
+
+      function execPauseCmd(cmd) {
+          state.pauseCool = 0.35;
+          if (cmd === "resume") {
+            try { state.hooks?.pause?.(); } catch {}
+          } else if (cmd === "restart") {
+            state.wheelAngle = 0;
+            state.hbGrab.on = false;
+            state.shiftGrab.on = false;
+            try { state.hooks?.restartGrid?.(); } catch {}
+          } else if (cmd === "gearbox") {
+            try { state.hooks?.toggleGearbox?.(); } catch {}
+            state.drawPauseMenu?.();
+            say(state.hooks?.getManual?.() ? "КПП: МЕХАНИКА (MT)" : "КПП: АВТОМАТ (AT)", 1800);
+          } else if (cmd === "wipe") {
+            try { state.hooks?.driverWipe?.(); } catch {}
+          } else if (cmd === "switchTrack") {
+            const _target = "./minus-34.html?autovr=1&t=" + Date.now() + "&car=" + encodeURIComponent(state.carKind || "e34");
+            const _s = state.session;
+            say("Смена трассы…", 2500);
+            setTimeout(() => {
+              try { if (_s) _s.end().catch(() => {}); } catch {}
+              setTimeout(() => { location.replace(_target); }, 450);
+            }, 60);
+            return;
+          } else if (cmd === "carToggle") {
+            applyCarChoice(state.carKind === "e34" ? "sorento" : "e34");
+            state.drawPauseMenu?.();
+            return;
+          } else if (cmd === "garage") {
+            state.wheelAngle = 0;
+            state.hbGrab.on = false;
+            state.shiftGrab.on = false;
+            state.grab.left.on = state.grab.right.on = false;
+            try { if (state.hooks?.getMode?.() === "pause") state.hooks?.pause?.(); } catch {}
+            if (state.pausePanel) state.pausePanel.visible = false;
+            state.garageOpen = true;
+            state.garageCool = 0.45;
+            state.garageTrigPrev = { left: true, right: true };
+            ensureGarageScene();
+            drawGarageBoard();
+          }
+      }
+
       function poll(xrFrame) {
         const now = performance.now();
         const dt = Math.min(0.08, Math.max(0.001, (now - state.lastTime) * 0.001));
@@ -65970,7 +66035,8 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
 
         state.shiftStickCool = Math.max(0, (state.shiftStickCool || 0) - dt);
         const _curModePre = state.hooks?.getMode?.();
-        const seen = { left: false, right: false };
+        const seen = vrSeen;
+        seen.left = seen.right = false;
         for (const src of state.session.inputSources) {
           const side = src.handedness === "left" ? "left" : src.handedness === "right" ? "right" : null;
           if (!side) continue;
@@ -65980,12 +66046,9 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
           const poseSpace = src.gripSpace || src.targetRaySpace;
           const pose = poseSpace ? xrFrame.getPose(poseSpace, state.refSpace) : null;
           const gp = src.gamepad;
-          const btns = gp?.buttons || [];
-          const pressed = (i) => !!(btns[i]?.pressed || (btns[i]?.value ?? 0) > 0.45);
-          const value = (i) => Math.max(0, Math.min(1, btns[i]?.value ?? (btns[i]?.pressed ? 1 : 0)));
+          const btns = gp?.buttons || vrEmpty;
           const prev = state.prevButtons[side];
-          const edge = (i) => pressed(i) && !prev[i];
-          const axes = gp?.axes || [];
+          const axes = gp?.axes || vrEmpty;
           const stickX = Math.abs(axes[2] ?? 0) > 0.08 ? axes[2] : (Math.abs(axes[0] ?? 0) > 0.08 ? axes[0] : 0);
           const stickY = Math.abs(axes[3] ?? 0) > 0.12 ? axes[3] : (Math.abs(axes[1] ?? 0) > 0.12 ? axes[1] : 0);
 
@@ -65993,10 +66056,10 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
           // [0] Trigger, [1] Squeeze/Grip, [3] Thumbstick click, [4] A/X, [5] B/Y
           if (side === "right") {
             const _isMan = !!state.hooks?.getManual?.();
-            throttle = Math.max(throttle, value(0), (!_isMan && stickY < 0) ? -stickY : 0);
-            if (pressed(4)) handbrake = 1;
-            if (edge(5)) recenter();
-            if (edge(3)) {
+            throttle = Math.max(throttle, vrValue(btns, 0), (!_isMan && stickY < 0) ? -stickY : 0);
+            if (vrPressed(btns, 4)) handbrake = 1;
+            if ((vrPressed(btns, 5) && !prev[5])) recenter();
+            if ((vrPressed(btns, 3) && !prev[3])) {
               try {
                 state.hooks?.toggleGearbox?.();
                 state.drawPauseMenu?.();
@@ -66010,11 +66073,11 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
             }
             if (stickX) state.stickSteer = stickX;
           } else {
-            brake = Math.max(brake, value(0), stickY > 0 ? stickY : 0);
-            if (edge(4)) { try { state.hooks?.driverWipe?.(); } catch {} }
-            if (edge(5)) recenter();
+            brake = Math.max(brake, vrValue(btns, 0), stickY > 0 ? stickY : 0);
+            if ((vrPressed(btns, 4) && !prev[4])) { try { state.hooks?.driverWipe?.(); } catch {} }
+            if ((vrPressed(btns, 5) && !prev[5])) recenter();
             // Hold Left Y for 0.6s -> toggle IN-VR pause/menu (NEVER calls session.end(), zero crashes!)
-            if (pressed(5)) {
+            if (vrPressed(btns, 5)) {
               state.yHold += dt;
               if (state.yHold > 0.6) {
                 state.yHold = 0;
@@ -66024,7 +66087,7 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
             } else {
               state.yHold = 0;
             }
-            if (edge(3)) { try { state.hooks?.restartGrid?.(); } catch {} }
+            if ((vrPressed(btns, 3) && !prev[3])) { try { state.hooks?.restartGrid?.(); } catch {} }
             if (stickX && !state.stickSteer) state.stickSteer = stickX;
           }
 
@@ -66032,7 +66095,7 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
           perfPrev.length = btns.length;
           for (let i = 0; i < btns.length; i++) { const b = btns[i]; perfPrev[i] = !!(b?.pressed || (b?.value ?? 0) > 0.5); }
 
-          const grabHeld = pressed(1);
+          const grabHeld = vrPressed(btns, 1);
           const gs = state.grab[side];
           let near = false;
 
@@ -66047,8 +66110,8 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
             hs.valid = true;
             hs.x = tmpV.x; hs.y = tmpV.y; hs.z = tmpV.z;
             hs.qx = po.x; hs.qy = po.y; hs.qz = po.z; hs.qw = po.w;
-            hs.grip = value(1);
-            hs.trigger = value(0);
+            hs.grip = vrValue(btns, 1);
+            hs.trigger = vrValue(btns, 0);
 
             tmpLocal.copy(tmpV).sub(wheelCenter).applyQuaternion(invWheelTilt);
             const radial = Math.hypot(tmpLocal.x, tmpLocal.y);
@@ -66059,7 +66122,7 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
             // TRUE physical poke-touch for Pioneer stereo buttons (just touch with your hand, no button press needed!)
             if (state.radioCool > 0) state.radioCool -= dt;
             if (side === "right" && state.radioPanel && state.radioBtns.length === 3) {
-              const _cmds = ["prev", "toggle", "next"];
+              const _cmds = vrRadioCommands;
               let _hitIdx = -1;
               for (let _bi = 0; _bi < 3; _bi++) {
                 const _bm = state.radioBtns[_bi];
@@ -66179,7 +66242,7 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
           }
         }
 
-        for (const side of ["left", "right"]) {
+        for (const side of vrSides) {
           if (!seen[side]) {
             state.grab[side].on = false;
             if (state.hands[side]) state.hands[side].valid = false;
@@ -66212,9 +66275,9 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
         if (state.carSelectStickCool > 0) state.carSelectStickCool -= dt;
         if (state.carSelectPanel) state.carSelectPanel.visible = !!state.carSelectOpen;
         if (state.carSelectOpen) {
-          for (const _sc of (state.session?.inputSources || [])) {
+          for (const _sc of (state.session?.inputSources || vrEmpty)) {
             if (_sc.handedness === "left") {
-              const _ax = _sc.gamepad?.axes || [];
+              const _ax = _sc.gamepad?.axes || vrEmpty;
               const _sx = Math.abs(_ax[2] ?? 0) > 0.45 ? _ax[2] : (Math.abs(_ax[0] ?? 0) > 0.45 ? _ax[0] : 0);
               if (_sx !== 0 && state.carSelectStickCool <= 0) {
                 state.carSelectStickCool = 0.35;
@@ -66222,7 +66285,7 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
                 pulse(_sc, 0.4, 35);
               }
             } else if (_sc.handedness === "right") {
-              const _b = _sc.gamepad?.buttons || [];
+              const _b = _sc.gamepad?.buttons || vrEmpty;
               if ((_b[0]?.value ?? 0) > 0.5 || _b[4]?.pressed) {
                 state.carSelectOpen = false;
                 if (state.carSelectPanel) state.carSelectPanel.visible = false;
@@ -66256,61 +66319,20 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
           state.pauseTrigPrev = { left: true, right: true };
           state.drawPauseMenu?.();
         }
-        const _execPauseCmd = (cmd) => {
-          state.pauseCool = 0.35;
-          if (cmd === "resume") {
-            try { state.hooks?.pause?.(); } catch {}
-          } else if (cmd === "restart") {
-            state.wheelAngle = 0;
-            state.hbGrab.on = false;
-            state.shiftGrab.on = false;
-            try { state.hooks?.restartGrid?.(); } catch {}
-          } else if (cmd === "gearbox") {
-            try { state.hooks?.toggleGearbox?.(); } catch {}
-            state.drawPauseMenu?.();
-            say(state.hooks?.getManual?.() ? "КПП: МЕХАНИКА (MT)" : "КПП: АВТОМАТ (AT)", 1800);
-          } else if (cmd === "wipe") {
-            try { state.hooks?.driverWipe?.(); } catch {}
-          } else if (cmd === "switchTrack") {
-            const _target = "./minus-34.html?autovr=1&t=" + Date.now() + "&car=" + encodeURIComponent(state.carKind || "e34");
-            const _s = state.session;
-            say("Смена трассы…", 2500);
-            setTimeout(() => {
-              try { if (_s) _s.end().catch(() => {}); } catch {}
-              setTimeout(() => { location.replace(_target); }, 450);
-            }, 60);
-            return;
-          } else if (cmd === "carToggle") {
-            applyCarChoice(state.carKind === "e34" ? "sorento" : "e34");
-            state.drawPauseMenu?.();
-            return;
-          } else if (cmd === "garage") {
-            state.wheelAngle = 0;
-            state.hbGrab.on = false;
-            state.shiftGrab.on = false;
-            state.grab.left.on = state.grab.right.on = false;
-            try { if (state.hooks?.getMode?.() === "pause") state.hooks?.pause?.(); } catch {}
-            if (state.pausePanel) state.pausePanel.visible = false;
-            state.garageOpen = true;
-            state.garageCool = 0.45;
-            state.garageTrigPrev = { left: true, right: true };
-            ensureGarageScene();
-            drawGarageBoard();
-          }
-        };
+
         if (_curMode === "pause") {
           // Freeze driving input while inside pause menu
           throttle = 0; brake = 0; handbrake = 0;
           let _stickDir = 0;
           let _trigClick = false;
-          for (const _sc of (state.session?.inputSources || [])) {
+          for (const _sc of (state.session?.inputSources || vrEmpty)) {
             const _sd = _sc.handedness;
             if (_sd !== "left" && _sd !== "right") continue;
-            const _ax = _sc.gamepad?.axes || [];
+            const _ax = _sc.gamepad?.axes || vrEmpty;
             const _sy = Math.abs(_ax[3] ?? 0) > 0.45 ? _ax[3] : (Math.abs(_ax[1] ?? 0) > 0.45 ? _ax[1] : 0);
             if (_sy > 0.45) _stickDir = 1;
             else if (_sy < -0.45) _stickDir = -1;
-            const _b = _sc.gamepad?.buttons || [];
+            const _b = _sc.gamepad?.buttons || vrEmpty;
             const _tr = (_b[0]?.value ?? 0) > 0.55 || !!_b[0]?.pressed;
             if (_tr && !state.pauseTrigPrev[_sd]) _trigClick = true;
             state.pauseTrigPrev[_sd] = _tr;
@@ -66320,19 +66342,19 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
             const _n = state.pauseBtns.length;
             state.pauseSel = (state.pauseSel + _stickDir + _n) % _n;
             state.drawPauseMenu?.();
-            for (const _sc of (state.session?.inputSources || [])) pulse(_sc, 0.25, 25);
+            for (const _sc of (state.session?.inputSources || vrEmpty)) pulse(_sc, 0.25, 25);
           }
           if (state.pauseCool <= 0) {
             if (_trigClick && state.pauseBtns[state.pauseSel]) {
               const _cmd = state.pauseBtns[state.pauseSel].userData?.cmd;
-              for (const _sc of (state.session?.inputSources || [])) pulse(_sc, 0.45, 40);
-              _execPauseCmd(_cmd);
+              for (const _sc of (state.session?.inputSources || vrEmpty)) pulse(_sc, 0.45, 40);
+              execPauseCmd(_cmd);
             } else {
               // Quick shortcuts: Right A resumes, Left X restarts
-              const _anyA = (state.session?.inputSources || []).some((sc) => sc.handedness === "right" && sc.gamepad?.buttons?.[4]?.pressed);
-              const _anyX = (state.session?.inputSources || []).some((sc) => sc.handedness === "left" && sc.gamepad?.buttons?.[4]?.pressed);
-              if (_anyA) _execPauseCmd("resume");
-              else if (_anyX) _execPauseCmd("restart");
+              const _anyA = (state.session?.inputSources || vrEmpty).some((sc) => sc.handedness === "right" && sc.gamepad?.buttons?.[4]?.pressed);
+              const _anyX = (state.session?.inputSources || vrEmpty).some((sc) => sc.handedness === "left" && sc.gamepad?.buttons?.[4]?.pressed);
+              if (_anyA) execPauseCmd("resume");
+              else if (_anyX) execPauseCmd("restart");
             }
             // Keep physical poke-touch on pause buttons working too
             const _rh = state.hands.right;
@@ -66348,7 +66370,7 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
               }
               if (_pHit >= 0 && !state.pauseTouched) {
                 state.pauseTouched = true;
-                _execPauseCmd(state.pauseBtns[_pHit].userData?.cmd);
+                execPauseCmd(state.pauseBtns[_pHit].userData?.cmd);
               } else if (_pHit < 0) {
                 state.pauseTouched = false;
               }
@@ -66361,12 +66383,12 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
         }
         // In crash / finish mode: ANY face button or Trigger restarts cleanly; B/Y exits VR to HTML menu!
         if (_curMode === "crash" || _curMode === "done") {
-          const _rPrev = state.prevButtons.right || [];
-          const _lPrev = state.prevButtons.left || [];
+          const _rPrev = state.prevButtons.right || vrEmpty;
+          const _lPrev = state.prevButtons.left || vrEmpty;
           const _wantRestart = state.crashCooldown <= 0 && (
             throttle > 0.5 ||
-            (state.session?.inputSources || []).some((sc) => {
-              const b = sc.gamepad?.buttons || [];
+            (state.session?.inputSources || vrEmpty).some((sc) => {
+              const b = sc.gamepad?.buttons || vrEmpty;
               return !!(b[4]?.pressed || b[3]?.pressed);
             })
           );
@@ -66380,7 +66402,7 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
           }
           // Pressing BOTH B and Y together exits VR back to flat menu
           let perfBY = 0;
-          for (const sc of (state.session?.inputSources || [])) if (sc.gamepad?.buttons?.[5]?.pressed && ++perfBY === 2) break;
+          for (const sc of (state.session?.inputSources || vrEmpty)) if (sc.gamepad?.buttons?.[5]?.pressed && ++perfBY === 2) break;
           const _bothBY = perfBY >= 2;
           if (_bothBY) {
             state.crashCooldown = 1.2;
@@ -66742,20 +66764,15 @@ function updateScene(st) {
             const pulse = 0.95 + 0.055 * sin(9.7 * time + q) + 0.055 * sin(17.3 * time - q * 0.61) + 0.025 * cos(28.3 * time + q);
             lamp.radiance.copy(white.uniforms.radiance.value).multiplyScalar(pulse);
           }
-          sortedLights.push(lamp);
+
+          const back = lamp.z + s, rank = abs(back) + (back > 70 ? forwardLampExtra * 2.7 : 0);
+          let at = sortedLights.length;
+          while (at > 0 && (rank < perfLampRanks[at - 1] || (rank === perfLampRanks[at - 1] && lamp.z > sortedLights[at - 1].z))) at--;
+          if (at >= 6) continue;
+          for (let j = Math.min(5, sortedLights.length); j > at; j--) { sortedLights[j] = sortedLights[j - 1]; perfLampRanks[j] = perfLampRanks[j - 1]; }
+          sortedLights[at] = lamp; perfLampRanks[at] = rank;
         }
       }
-      perfNearest.length = 0;
-      for (const lamp of sortedLights) {
-        const back = lamp.z + s, rank = abs(back) + (back > 70 ? forwardLampExtra * 2.7 : 0);
-        let at = perfNearest.length;
-        while (at > 0 && (rank < perfLampRanks[at - 1] || (rank === perfLampRanks[at - 1] && lamp.z > perfNearest[at - 1].z))) at--;
-        if (at >= 6) continue;
-        for (let j = Math.min(5, perfNearest.length); j > at; j--) { perfNearest[j] = perfNearest[j - 1]; perfLampRanks[j] = perfLampRanks[j - 1]; }
-        perfNearest[at] = lamp; perfLampRanks[at] = rank;
-      }
-      sortedLights.length = perfNearest.length;
-      for (let i = 0; i < perfNearest.length; i++) sortedLights[i] = perfNearest[i];
       while (sortedLights.length < 6) sortedLights.push(darkLampSlots[sortedLights.length]);
       const sceneLamps = endless ? sortedLights : darkLampSlots;
       for (let i = 0; i < 6; i++) {
@@ -71486,7 +71503,8 @@ ${phoneLayout ? `         for(int i=0;i<6;i++){
         function read() {
           let pads = [];
           try {
-            pads = Array.from(navigator.getGamepads?.() || []).filter((p) => p && p.connected);
+            const devices = navigator.getGamepads?.();
+            if (devices) for (let i = 0; i < devices.length; i++) { const p = devices[i]; if (p && p.connected) pads.push(p); }
           } catch {
           }
           if (deviceKey !== cfg.device) {
@@ -71717,7 +71735,8 @@ ${phoneLayout ? `         for(int i=0;i<6;i++){
           const state = desktopPad.read();
           if (state) return state;
         } else try {
-          gp = Array.from(navigator.getGamepads?.() || []).find((p) => p && p.connected);
+          const devices = navigator.getGamepads?.() || [];
+          for (let i = 0; i < devices.length; i++) { if (devices[i]?.connected) { gp = devices[i]; break; } }
         } catch {
         }
         if (gp) {
@@ -71727,7 +71746,8 @@ ${phoneLayout ? `         for(int i=0;i<6;i++){
           else if (press(3)) restartGrid();
           else if (mode === "crash" && press(0)) restartGrid();
           else if (press(1)) driverWipe();
-          gamepadLast = gp.buttons.map((bt) => bt.value > 0.5);
+          gamepadLast.length = gp.buttons.length;
+          for (let i = 0; i < gp.buttons.length; i++) gamepadLast[i] = gp.buttons[i].value > 0.5;
           const v = gp.axes[0] || 0;
           a = Math.sign(v) * sat((abs(v) - 0.092) / 0.908);
           gas = b(7);
@@ -71912,8 +71932,9 @@ ${phoneLayout ? `         for(int i=0;i<6;i++){
         const input = inputState();
         if (lifetime.signal.aborted) return;
         if (!drag && abs(userYaw) + abs(lookUp) > 1e-4 && mode !== "pause" && !tuning(mode) && mode !== "crash") {
-          userYaw *= exp(-5.2 * elapsed);
-          lookUp *= exp(-5.2 * elapsed);
+          const returnFactor = exp(-5.2 * elapsed);
+          userYaw *= returnFactor;
+          lookUp *= returnFactor;
           dirty = true;
         }
         if (mode === "run") {
@@ -79370,11 +79391,11 @@ float lampShadow(int i,vec3 p,vec3 n) {
       }
       updateRoad(0, 0);
       updateRoad.wind = wind.update;
-      updateRoad.surface = (s, x) => {
+      updateRoad.surface = (s, x, out) => {
         const f = Math.max(0, Math.min(rows - 1, (s - start) * steps)), j = Math.min(rows - 2, Math.floor(f));
-        return sample(j, f - j, x, xyz, relief, profile);
+        return sample(j, f - j, x, xyz, relief, profile, out);
       };
-      function sample(j, v, x, xyz2, relief2, profile2) {
+      function sample(j, v, x, xyz2, relief2, profile2, out) {
         let lo = 0, hi = cols - 1;
         while (hi - lo > 1) {
           const mid2 = lo + hi >> 1;
@@ -79383,15 +79404,21 @@ float lampShadow(int i,vec3 p,vec3 n) {
         }
         const p = clamp2((x - xs[lo]) / (xs[hi] - xs[lo]));
         const i = j * cols + lo, k = i + cols;
-        const h0 = relief2[i] + p * (relief2[i + 1] - relief2[i]), h1 = relief2[k] + p * (relief2[k + 1] - relief2[k]);
         const a0 = i * 3 + 1, a1 = k * 3 + 1;
         const y0 = xyz2[a0] + p * (xyz2[a0 + 3] - xyz2[a0]), y1 = xyz2[a1] + p * (xyz2[a1 + 3] - xyz2[a1]);
+        if (out === false) return y0 + v * (y1 - y0);
+        const h0 = relief2[i] + p * (relief2[i + 1] - relief2[i]), h1 = relief2[k] + p * (relief2[k + 1] - relief2[k]);
         const n = 8 * j, e = n + (x >= 0 ? 5 : 4), edge = profile2[e] + v * (profile2[e + 8] - profile2[e]);
         const a = profile2[n] + v * (profile2[n + 8] - profile2[n]);
         const b = profile2[n + 1] + v * (profile2[n + 9] - profile2[n + 1]);
         const d = profile2[n + 2] + v * (profile2[n + 10] - profile2[n + 2]);
         const rut = bell2((Math.abs(x - a) - 0.783) / 0.18) + 0.57 * bell2((Math.abs(x - b) - 0.803) / 0.215) + 0.5 * bell2((Math.abs(x - d) - 0.764) / 0.221);
-        return { height: h0 + v * (h1 - h0), worldHeight: y0 + v * (y1 - y0), rut: Math.min(1, rut), edge };
+        if (!out) out = {};
+        out.height = h0 + v * (h1 - h0);
+        out.worldHeight = y0 + v * (y1 - y0);
+        out.rut = Math.min(1, rut);
+        out.edge = edge;
+        return out;
       }
       return updateRoad;
       function streamRoad() {
@@ -79543,14 +79570,14 @@ float lampShadow(int i,vec3 p,vec3 n) {
           relief: new Float32Array(2 * cols),
           profile: new Float32Array(16)
         };
-        update.surface = (s, x) => {
+        update.surface = (s, x, out) => {
           const f = s * steps, key = Math.floor(f), id = Math.floor(key / span), t = slot(id);
-          if (t.id === id && t.row === lines) return sample(key - id * span + 1, f - key, x, t.xyz, t.relief, t.profile);
+          if (t.id === id && t.row === lines) return sample(key - id * span + 1, f - key, x, t.xyz, t.relief, t.profile, out);
           if (key !== probe.key) {
             for (let j = 0; j < 2; j++) writeRow(j, (key + j) / steps, probe.xyz, probe.relief, probe.profile);
             probe.key = key;
           }
-          return sample(0, f - key, x, probe.xyz, probe.relief, probe.profile);
+          return sample(0, f - key, x, probe.xyz, probe.relief, probe.profile, out);
         };
         update.rebase = (base) => {
           const phase = (n) => base % 1e4 * n % 1e4 / 1e4;
@@ -80788,14 +80815,14 @@ float lampShadow(int i,vec3 p,vec3 n) {
         return { hand: hand2, jacket, side };
       });
       const raisedWrist = highGrip(1e-3, -0.06, 0.095), wheelAxis = V2(0, 0, 1), wrist = V2(), shoulder = V2(), delta = V2(), hinge = V2(), point = V2(), e = V2(), dir = V2(), qx = new THREE.Quaternion(), gearQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(-1.22, 0.04, 0.18, "YXZ"));
-      const leverQ = new THREE.Quaternion(), leverAxes = new THREE.Euler();
+      const leverQ = new THREE.Quaternion(), leverAxes = new THREE.Euler(), handGrip = {};
       const perfHandEuler = new THREE.Euler(), perfHandQ = new THREE.Quaternion(), perfHandOffset = new THREE.Vector3(), perfRimQ = new THREE.Quaternion();
       function updateArms(progress, angle, hub, knob, state, brakeHandle, leverAngle) {
         const motion = state.gripMotion, reach = state.hbReach;
         leverQ.setFromEuler(leverAxes.set(leverAngle - pi * 0.5, -0.33, 0.06, "XYZ"));
         const change = curve2(0, 0.33, progress) * (1 - curve2(0.67, 1, progress));
         for (const { hand: hand2, jacket, side } of arms) {
-          const pose = gripPose(angle, side, motion, state.directRim);
+          const pose = gripPose(angle, side, motion, state.directRim, handGrip);
           const oneHand = side < 0 ? curve2(0, 1, state.leftHold ?? max2(reach, change)) : 0;
           const turn = pose.pitch + (state.leftGrip - pose.pitch) * oneHand;
           const release = pose.release * (1 - oneHand);
@@ -82441,13 +82468,13 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
       c.hbLift = smoothEdge(1, 2, c.hbPhase);
       const hold = c.hbReach > 0 || c.shift >= 0;
       if (hold && c.leftHold < 1) {
-        const base = gripPose(previousGesture, -1, 0, wasDirect).pitch;
+        const base = gripPose(previousGesture, -1, 0, wasDirect, physicsGrip).pitch;
         c.leftGrip = mix(base, c.leftGrip, smoothEdge(0, 1, c.leftHold));
       }
       c.leftHold = hold ? 1 : max(0, c.leftHold - h2 / 0.16);
       if (c.leftHold > 0) c.leftGrip = driveClamp(c.leftGrip - rimStep, -1.67, 1.72);
-      else c.leftGrip = gripPose(c.angle, -1, 0, c.directRim).pitch;
-      const turn = c.delta, cb = cos(c.body), sb = sin(c.body);
+      else c.leftGrip = gripPose(c.angle, -1, 0, c.directRim, physicsGrip).pitch;
+      const turn = c.delta, turnTangent = Math.tan(turn), cb = cos(c.body), sb = sin(c.body);
       const ratio = reverse ? 10.3 : gearRatios[c.gear], cut = c.shift < 0 ? 1 : 1 - 0.73 * bell(c.shift, 0.49, 0.195);
       const rearSpin = 0.5 * (c.wheels[2].rolling + c.wheels[3].rolling);
       if (neutral) c.rpm = respond(c.rpm, 870 + 14 * sin(c.t * 11) + 5850 * engineGas, engineGas > 0.1 ? 7 : 4, h2);
@@ -82466,7 +82493,7 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
       for (let i = 0; i < 4; i++) {
         const w2 = c.wheels[i], front = i < 2, b = w2.b, z = w2.z;
         const wx = c.x + cb * b + sb * z, ws = c.s + cb * z - sb * b, off = wx - roadX(ws);
-        const edge = typeof roadSurface === "function" ? roadSurface(ws, off) : null;
+        const edge = typeof roadSurface === "function" ? roadSurface(ws, off, roadWheelSample) : null;
         const beyond = abs(off) - (edge?.edge ?? 4.86);
         const loose = smoothEdge(-1.16, 0.19, beyond), deep = smoothEdge(-0.17, 0.8, beyond);
         const rut = edge ? edge.rut : bell(abs(off) - 0.78, 0, 0.26);
@@ -82479,7 +82506,7 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
         pack += deep * 0.25;
         w2.deep = loose;
         bank = max(bank, deep);
-        const steerAngle = front ? Math.atan2(Math.tan(turn), 1 - b * Math.tan(turn) / driveWB) : 0;
+        const steerAngle = front ? Math.atan2(turnTangent, 1 - b * turnTangent / driveWB) : 0;
         const sn = sin(steerAngle), cs = cos(steerAngle), across = c.v + c.yawRate * z, forward = c.u - c.yawRate * b;
         const long = forward * cs + across * sn, lat = across * cs - forward * sn;
         const fz = max(420, mass * ((front ? rearDist : frontDist) * 9.81 + (front ? -1 : 1) * 0.52 * c.az) / driveWB * 0.5 - w2.side * mass * 0.52 * c.ax / (front ? 2.77 : 3.18));
@@ -82713,13 +82740,16 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
       const p = abs(rim), limit = rimFromGrip(3.55);
       return Math.sign(rim) * (p <= 1.25 ? p : p < limit ? 1.25 + 0.442 * Math.atanh((p - 1.25) / 0.442) : 3.55 + p - limit);
     }
-    function gripPose(a, side, motion, direct = false) {
+    function gripPose(a, side, motion, direct = false, target) {
+      const result = target || {};
       if (direct) {
         const travel = abs(a), handover = rimFromGrip(3.55);
         if (travel <= handover) {
-          if (a * side >= 0) return { pitch: 0.025 + travel, release: 0 };
+          if (a * side >= 0) { result.pitch = 0.025 + travel; result.release = 0; return result; }
           const lift = smoothEdge(0.54, handover, travel);
-          return { pitch: 0.025 - travel + (0.84 + handover - 0.025) * lift, release: 4 * lift * (1 - lift) * motion };
+          result.pitch = 0.025 - travel + (0.84 + handover - 0.025) * lift;
+          result.release = 4 * lift * (1 - lift) * motion;
+          return result;
         }
         a = Math.sign(a) * (3.55 + travel - handover);
       }
@@ -82742,7 +82772,9 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
         else pitch = up ? upperGrip(3.55) - 2.36 + q : -1.06 + 1.9 * f;
         if (pulling === up) release = 4 * f * (1 - f);
       }
-      return { pitch, release: release * motion };
+      result.pitch = pitch;
+      result.release = release * motion;
+      return result;
     }
     function headDynamics(c, impact, side, arm, closing, h2) {
       const intensity = smoothEdge(1.7, 9, c.speed) * smoothEdge(0.12, 1, abs(c.v));
@@ -82913,7 +82945,7 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
         const s = roadStation(m), approach = roadStation(m - 25);
         for (const side of [-1, 1]) {
           const offset = side * (roadSurface(s, side).edge + 0.525), x = roadX(s) + offset;
-          const y = roadSurface(s, offset).worldHeight;
+          const y = roadHeight(s, offset);
           const yaw = Math.atan2(roadX(approach) - x, s - approach);
           sites.push({ m, s, side, x, y, z: -s, yaw });
         }
@@ -82928,11 +82960,11 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
     function makeMarkerMotion(markers, write, capacity = markers.length) {
       const { sin: sin2, cos: cos2, hypot, min: min2, max: max2, abs: abs2, exp: exp2 } = Math;
       const down = new Uint8Array(capacity), moving = [];
-      const up = new T.Vector3(0, 1, 0);
-      const snow = (x, s) => roadSurface(s, x - roadX(s)).worldHeight;
+      const up = new T.Vector3(0, 1, 0), motionQ = new T.Quaternion(), motionCorner = new T.Vector3();
+      const snow = (x, s) => roadHeight(s, x - roadX(s));
       let count = 0, lastX, lastS, lastYaw;
       function stand(p, i) {
-        write(i, p.x, p.y, p.z, new T.Quaternion().setFromAxisAngle(up, p.yaw));
+        write(i, p.x, p.y, p.z, motionQ.setFromAxisAngle(up, p.yaw));
       }
       function reset() {
         down.fill(0);
@@ -83025,14 +83057,14 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
             m.landed = true;
           }
         }
-        const q = new T.Quaternion().setFromAxisAngle(m.axis, m.theta).multiply(m.yaw);
+        const q = motionQ.setFromAxisAngle(m.axis, m.theta).multiply(m.yaw);
         const done = m.landed && m.slide < 0.012 && m.lift === 0;
         let y = snow(m.x, m.s);
         if (m.theta > 0.6 || m.landed) {
           const dx = sin2(m.theta) * m.tx, ds = sin2(m.theta) * m.ts, dy = cos2(m.theta);
           const release = m.landed ? 1 : min2(1, (m.theta - 0.6) / max2(0.1, min2(0.55, stop - 0.6)));
           let support = -Infinity;
-          const corner = new T.Vector3(), samples = done ? 24 : m.landed ? 12 : 4;
+          const corner = motionCorner, samples = done ? 24 : m.landed ? 12 : 4;
           for (let i = 0; i < 4; i++) {
             corner.set(i & 1 ? 0.0625 : -0.0625, 0, i & 2 ? 0.026 : -0.026).applyQuaternion(q);
             const x = m.x + corner.x, s = m.s - corner.z;
@@ -83055,6 +83087,8 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
         lastYaw = yaw;
         let lo = 0, hi = markers.length;
         const start = min2(s, s0) - 2.55, end = max2(s, s0) + 2.55;
+        const minX = min2(x0, x) - 2.55, maxX = max2(x0, x) + 2.55;
+        let sweeps = 0;
         while (lo < hi) {
           const mid = lo + hi >> 1;
           if (markers[mid].s < start) lo = mid + 1;
@@ -83062,8 +83096,8 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
         }
         for (let i = lo; i < markers.length && markers[i].s <= end; i++) {
           const p = markers[i];
-          if (down[i] || p.x < min2(x0, x) - 2.55 || p.x > max2(x0, x) + 2.55) continue;
-          const n = max2(1, Math.ceil((hypot(x - x0, s - s0) + 2.55 * abs2(yaw - a0)) / 0.075));
+          if (down[i] || p.x < minX || p.x > maxX) continue;
+          const n = sweeps || (sweeps = max2(1, Math.ceil((hypot(x - x0, s - s0) + 2.55 * abs2(yaw - a0)) / 0.075)));
           for (let j = 1; j <= n && !down[i]; j++) {
             const f = j / n, a = a0 + (yaw - a0) * f;
             strike(i, car, cos2(a), sin2(a), p.x - x0 - (x - x0) * f, p.s - s0 - (s - s0) * f);
@@ -83485,6 +83519,8 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
     else sprintFixtures();
     const updRoad = buildRoad(T, world, roadX, lightUniforms);
     const roadSurface = updRoad.surface;
+    const roadHeight = (s, x) => roadSurface(s, x, false);
+    const roadWheelSample = { height: 0, worldHeight: 0, rut: 0, edge: 0 }, physicsGrip = {};
     const updForest = buildForest(T, world, roadX, lightUniforms, outerWidening, roadSurface);
     const roadside = installDelineators(endless ? [] : layOutMarkers());
     roadside.ensure(0);
@@ -83524,7 +83560,7 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
     if (!endless) finishFlags();
     const poleImpacts = (() => {
       const fallen = /* @__PURE__ */ new Map(), moving = /* @__PURE__ */ new Map(), dirty = /* @__PURE__ */ new Set();
-      const snow = (x, s) => roadSurface(s, x - roadX(s)).worldHeight;
+      const snow = (x, s) => roadHeight(s, x - roadX(s));
       const axis = V();
       let revision = -1;
       function light(p, on) {
@@ -83762,7 +83798,7 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
           for (const a of [-0.305, 0, 0.305]) for (const b of [0.644, 0.91, 1.176]) for (const c of [0.01, 0.053]) {
             point.set(a, b, c).applyQuaternion(q);
             const s = -z - point.z, off = x + point.x - roadX(s);
-            y = max(y, roadSurface(s, off).worldHeight - point.y - 4e-3);
+            y = max(y, roadHeight(s, off) - point.y - 4e-3);
           }
         }
         mesh.setMatrixAt(i, matrix.compose(point.set(x, y, localZ(i, z)), q, scale));
@@ -83807,7 +83843,7 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
             const look = roadStation(m - 42);
             best = {
               x,
-              y: roadSurface(s, off).worldHeight,
+              y: roadHeight(s, off),
               z: -s,
               s,
               m,
@@ -84988,7 +85024,7 @@ varying vec3 P,N;void main(){gl_FragColor=vec4(winterFog(vec3(.113,.087,.074)*wi
               if (abs(p.vy) + abs(b.vy) < 0.011) continue;
               const dx = b.x - p.x, dy = b.y - p.y;
               if (dx * dx + dy * dy > (b.r + p.r) ** 2 * 0.81) continue;
-              const sum = p.r ** 3 + b.r ** 3, f = p.r ** 3 / sum;
+              const volume = p.r ** 3, sum = volume + b.r ** 3, f = volume / sum;
               b.x += f * (p.x - b.x);
               b.y += f * (p.y - b.y);
               b.vx = mix(b.vx, p.vx, f);
@@ -87047,7 +87083,7 @@ vec3 wetLight(vec3 point,vec3 ray,vec2 slope,vec3 fine,vec4 moist,float trace,fl
         magFilter: T.NearestFilter
       });
       u.lightMeter = { value: target.texture };
-      const diffuser = Array.from({ length: 6 }, () => new T.Vector4());
+      const diffuser = Array.from({ length: 6 }, () => new T.Vector4()), opticalPoint = V();
       const material = new T.ShaderMaterial({
         uniforms: {
           readRows: u.readRows,
@@ -87139,7 +87175,7 @@ vec4 sceneRead(sampler2D t,vec2 p){return texture2D(t,readUV(p));}
             diffuser[j].set(0, 0, 0, 0);
             continue;
           }
-          const v = lanternOpticalCentre(V(p.x, p.y + 0.055, p.z + renderOriginS)).applyMatrix4(wc.matrixWorldInverse), z = -v.z;
+          const v = lanternOpticalCentre(opticalPoint.set(p.x, p.y + 0.055, p.z + renderOriginS)).applyMatrix4(wc.matrixWorldInverse), z = -v.z;
           if (z <= 0.2 || z >= forwardLampRange) continue;
           const a = wc.projectionMatrix.elements[5] * 0.5 / z;
           const x = 0.5 + v.x * a / wc.aspect, y = 0.5 + v.y * a;
@@ -87849,7 +87885,8 @@ ${phoneLayout ? `   vec3 through=outside+cameraScatter(uv,drops.xy+slope*.58,str
         for (let k = 0; k < 2; k++) {
           const amount = k ? st.sprayR : st.sprayL, side = k ? 1 : -1;
           if (amount <= 3e-3) continue;
-          carry[k] += 11.7 * sqrt(amount);
+          const rootAmount = sqrt(amount);
+          carry[k] += 11.7 * rootAmount;
           while (carry[k] >= 1) {
             carry[k]--;
             const a = 4 * cursor;
@@ -87868,7 +87905,7 @@ ${phoneLayout ? `   vec3 through=outside+cameraScatter(uv,drops.xy+slope*.58,str
             launches[a] = c * across + s * along;
             launches[a + 2] = s * across - c * along;
             launches[a + 1] = (dust ? 5.15 : 4.05) + 4.22 * z + 1.85 * amount + verticalSpeed(births[a], roadS, launches[a], launches[a + 2]);
-            launches[a + 3] = sqrt(amount);
+            launches[a + 3] = rootAmount;
             dirty = true;
           }
         }
@@ -87890,11 +87927,12 @@ ${phoneLayout ? `   vec3 through=outside+cameraScatter(uv,drops.xy+slope*.58,str
         if (dirty) uploadSpray();
       }
       function uploadSpray() {
-        for (const a of [origins, vectors]) {
-          a.clearUpdateRanges();
-          a.addUpdateRange(0, slots * 4);
-          a.needsUpdate = true;
-        }
+        origins.clearUpdateRanges();
+        origins.addUpdateRange(0, slots * 4);
+        origins.needsUpdate = true;
+        vectors.clearUpdateRanges();
+        vectors.addUpdateRange(0, slots * 4);
+        vectors.needsUpdate = true;
         dirty = false;
       }
       update.checkpoint = () => {
@@ -88830,7 +88868,7 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
       wc.updateMatrixWorld();
       cam.updateMatrixWorld();
     }
-    const skyBase = new T.Color(), sortedLights = [], perfNearest = [], perfLampRanks = new Float64Array(6);
+    const skyBase = new T.Color(), sortedLights = [], perfLampRanks = new Float64Array(6);
     const darkLampSlots = Array.from({ length: 6 }, (_, i) => new T.Vector4(0, 4096, 4096 + 32 * i, -1));
     const curvedMaterials = /* @__PURE__ */ new Set();
     if (lastLantern) world.traverse((o) => {
@@ -88866,18 +88904,15 @@ varying vec2 v;void main(){v=uv; gl_Position=vec4(position.xy,0.,1.);}`, fragmen
       lightUniforms.unshadowedMist.value = detail.mobileDrive;
       lightUniforms.fogSamples.value = detail.fog ? 2 : 6;
       sortedLights.length = 0;
-      for (const lamp of allLamps) if (!lamp.disabled) sortedLights.push(lamp);
-      perfNearest.length = 0;
-      for (const lamp of sortedLights) {
+      for (const lamp of allLamps) {
+        if (lamp.disabled) continue;
         const back = lamp.z + s, rank = abs(back) + (back > 70 ? forwardLampExtra * 2.7 : 0);
-        let at = perfNearest.length;
-        while (at > 0 && (rank < perfLampRanks[at - 1] || (rank === perfLampRanks[at - 1] && lamp.z > perfNearest[at - 1].z))) at--;
+        let at = sortedLights.length;
+        while (at > 0 && (rank < perfLampRanks[at - 1] || (rank === perfLampRanks[at - 1] && lamp.z > sortedLights[at - 1].z))) at--;
         if (at >= 6) continue;
-        for (let j = Math.min(5, perfNearest.length); j > at; j--) { perfNearest[j] = perfNearest[j - 1]; perfLampRanks[j] = perfLampRanks[j - 1]; }
-        perfNearest[at] = lamp; perfLampRanks[at] = rank;
+        for (let j = Math.min(5, sortedLights.length); j > at; j--) { sortedLights[j] = sortedLights[j - 1]; perfLampRanks[j] = perfLampRanks[j - 1]; }
+        sortedLights[at] = lamp; perfLampRanks[at] = rank;
       }
-      sortedLights.length = perfNearest.length;
-      for (let i = 0; i < perfNearest.length; i++) sortedLights[i] = perfNearest[i];
       while (sortedLights.length < 6) sortedLights.push(darkLampSlots[sortedLights.length]);
       for (let i = 0; i < 6; i++) {
         const L = lightUniforms.lamps.value[i].copy(sortedLights[i]);
@@ -92095,7 +92130,8 @@ ${phoneLayout ? `         for(int i=0;i<6;i++){
         function read() {
           let pads = [];
           try {
-            pads = Array.from(navigator.getGamepads?.() || []).filter((p) => p && p.connected);
+            const devices = navigator.getGamepads?.();
+            if (devices) for (let i = 0; i < devices.length; i++) { const p = devices[i]; if (p && p.connected) pads.push(p); }
           } catch {
           }
           if (deviceKey !== cfg.device) {
@@ -93012,7 +93048,8 @@ ${phoneLayout ? `         for(int i=0;i<6;i++){
             return state;
           }
         } else try {
-          gp = Array.from(navigator.getGamepads?.() || []).find((p) => p && p.connected);
+          const devices = navigator.getGamepads?.() || [];
+          for (let i = 0; i < devices.length; i++) { if (devices[i]?.connected) { gp = devices[i]; break; } }
         } catch {
         }
         if (gp) {
@@ -93022,7 +93059,8 @@ ${phoneLayout ? `         for(int i=0;i<6;i++){
           else if (press(3)) restartGrid();
           else if (mode === "crash" && press(0)) restartGrid();
           else if (press(1)) driverWipe();
-          gamepadLast = gp.buttons.map((bt) => bt.value > 0.5);
+          gamepadLast.length = gp.buttons.length;
+          for (let i = 0; i < gp.buttons.length; i++) gamepadLast[i] = gp.buttons[i].value > 0.5;
           const v = gp.axes[0] || 0;
           a = Math.sign(v) * sat((abs(v) - 0.092) / 0.908);
           gas = b(7);
@@ -93218,8 +93256,9 @@ ${phoneLayout ? `         for(int i=0;i<6;i++){
         clockLast = now;
         const input = inputState();
         if (!drag && abs(userYaw) + abs(lookUp) > 1e-4 && mode !== "pause" && !tuning(mode) && mode !== "crash") {
-          userYaw *= exp(-5.2 * elapsed);
-          lookUp *= exp(-5.2 * elapsed);
+          const returnFactor = exp(-5.2 * elapsed);
+          userYaw *= returnFactor;
+          lookUp *= returnFactor;
           dirty = true;
         }
         if (mode === "run") {

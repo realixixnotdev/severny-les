@@ -179,7 +179,7 @@
           return tex;
         };
         const mats = [];
-        for (const md of (gltf.materials || [])) {
+        for (const md of (gltf.materials || vrEmpty)) {
           const pbr = md.pbrMetallicRoughness || {};
           const m = new T.MeshStandardMaterial({
             color: pbr.baseColorFactor ? new T.Color(pbr.baseColorFactor[0], pbr.baseColorFactor[1], pbr.baseColorFactor[2]) : new T.Color(1, 1, 1),
@@ -225,7 +225,7 @@
           }
           return grp;
         };
-        const objs = (gltf.nodes || []).map((nd) => {
+        const objs = (gltf.nodes || vrEmpty).map((nd) => {
           const o = nd.mesh != null ? buildMesh(nd.mesh) : new T.Group();
           o.name = nd.name || "";
           if (nd.translation) o.position.set(nd.translation[0], nd.translation[1], nd.translation[2]);
@@ -234,7 +234,7 @@
           return o;
         });
         for (let i = 0; i < objs.length; i++) {
-          const kids = gltf.nodes[i].children || [];
+          const kids = gltf.nodes[i].children || vrEmpty;
           for (const k of kids) objs[i].add(objs[k]);
         }
         const root = new T.Group();
@@ -693,7 +693,7 @@
         state.guideRing.quaternion.copy(wheelTilt);
         state.guideRing.renderOrder = 999;
 
-        for (const side of ["left", "right"]) {
+        for (const side of vrSides) {
           const g = new T.Group();
           const ball = new T.Mesh(
             new T.TorusGeometry(0.017, 0.0022, 6, 24),
@@ -726,6 +726,58 @@
         say("Вид откалиброван по центру", 2000);
       }
 
+      const vrEmpty = [], vrSides = ["left", "right"], vrRadioCommands = ["prev", "toggle", "next"];
+      const vrSeen = { left: false, right: false };
+      function vrPressed(buttons, i) {
+        return !!(buttons[i]?.pressed || (buttons[i]?.value ?? 0) > 0.45);
+      }
+      function vrValue(buttons, i) {
+        return Math.max(0, Math.min(1, buttons[i]?.value ?? (buttons[i]?.pressed ? 1 : 0)));
+      }
+
+      function execPauseCmd(cmd) {
+          state.pauseCool = 0.35;
+          if (cmd === "resume") {
+            try { state.hooks?.pause?.(); } catch {}
+          } else if (cmd === "restart") {
+            state.wheelAngle = 0;
+            state.hbGrab.on = false;
+            state.shiftGrab.on = false;
+            try { state.hooks?.restartGrid?.(); } catch {}
+          } else if (cmd === "gearbox") {
+            try { state.hooks?.toggleGearbox?.(); } catch {}
+            state.drawPauseMenu?.();
+            say(state.hooks?.getManual?.() ? "КПП: МЕХАНИКА (MT)" : "КПП: АВТОМАТ (AT)", 1800);
+          } else if (cmd === "wipe") {
+            try { state.hooks?.driverWipe?.(); } catch {}
+          } else if (cmd === "switchTrack") {
+            const _target = "./minus-34-fire.html?autovr=1&t=" + Date.now() + "&car=" + encodeURIComponent(state.carKind || "e34");
+            const _s = state.session;
+            say("Смена трассы…", 2500);
+            setTimeout(() => {
+              try { if (_s) _s.end().catch(() => {}); } catch {}
+              setTimeout(() => { location.replace(_target); }, 450);
+            }, 60);
+            return;
+          } else if (cmd === "carToggle") {
+            applyCarChoice(state.carKind === "e34" ? "sorento" : "e34");
+            state.drawPauseMenu?.();
+            return;
+          } else if (cmd === "garage") {
+            state.wheelAngle = 0;
+            state.hbGrab.on = false;
+            state.shiftGrab.on = false;
+            state.grab.left.on = state.grab.right.on = false;
+            try { if (state.hooks?.getMode?.() === "pause") state.hooks?.pause?.(); } catch {}
+            if (state.pausePanel) state.pausePanel.visible = false;
+            state.garageOpen = true;
+            state.garageCool = 0.45;
+            state.garageTrigPrev = { left: true, right: true };
+            ensureGarageScene();
+            drawGarageBoard();
+          }
+      }
+
       function poll(xrFrame) {
         const now = performance.now();
         const dt = Math.min(0.08, Math.max(0.001, (now - state.lastTime) * 0.001));
@@ -749,7 +801,8 @@
 
         state.shiftStickCool = Math.max(0, (state.shiftStickCool || 0) - dt);
         const _curModePre = state.hooks?.getMode?.();
-        const seen = { left: false, right: false };
+        const seen = vrSeen;
+        seen.left = seen.right = false;
         for (const src of state.session.inputSources) {
           const side = src.handedness === "left" ? "left" : src.handedness === "right" ? "right" : null;
           if (!side) continue;
@@ -759,12 +812,9 @@
           const poseSpace = src.gripSpace || src.targetRaySpace;
           const pose = poseSpace ? xrFrame.getPose(poseSpace, state.refSpace) : null;
           const gp = src.gamepad;
-          const btns = gp?.buttons || [];
-          const pressed = (i) => !!(btns[i]?.pressed || (btns[i]?.value ?? 0) > 0.45);
-          const value = (i) => Math.max(0, Math.min(1, btns[i]?.value ?? (btns[i]?.pressed ? 1 : 0)));
+          const btns = gp?.buttons || vrEmpty;
           const prev = state.prevButtons[side];
-          const edge = (i) => pressed(i) && !prev[i];
-          const axes = gp?.axes || [];
+          const axes = gp?.axes || vrEmpty;
           const stickX = Math.abs(axes[2] ?? 0) > 0.08 ? axes[2] : (Math.abs(axes[0] ?? 0) > 0.08 ? axes[0] : 0);
           const stickY = Math.abs(axes[3] ?? 0) > 0.12 ? axes[3] : (Math.abs(axes[1] ?? 0) > 0.12 ? axes[1] : 0);
 
@@ -772,10 +822,10 @@
           // [0] Trigger, [1] Squeeze/Grip, [3] Thumbstick click, [4] A/X, [5] B/Y
           if (side === "right") {
             const _isMan = !!state.hooks?.getManual?.();
-            throttle = Math.max(throttle, value(0), (!_isMan && stickY < 0) ? -stickY : 0);
-            if (pressed(4)) handbrake = 1;
-            if (edge(5)) recenter();
-            if (edge(3)) {
+            throttle = Math.max(throttle, vrValue(btns, 0), (!_isMan && stickY < 0) ? -stickY : 0);
+            if (vrPressed(btns, 4)) handbrake = 1;
+            if ((vrPressed(btns, 5) && !prev[5])) recenter();
+            if ((vrPressed(btns, 3) && !prev[3])) {
               try {
                 state.hooks?.toggleGearbox?.();
                 state.drawPauseMenu?.();
@@ -789,11 +839,11 @@
             }
             if (stickX) state.stickSteer = stickX;
           } else {
-            brake = Math.max(brake, value(0), stickY > 0 ? stickY : 0);
-            if (edge(4)) { try { state.hooks?.driverWipe?.(); } catch {} }
-            if (edge(5)) recenter();
+            brake = Math.max(brake, vrValue(btns, 0), stickY > 0 ? stickY : 0);
+            if ((vrPressed(btns, 4) && !prev[4])) { try { state.hooks?.driverWipe?.(); } catch {} }
+            if ((vrPressed(btns, 5) && !prev[5])) recenter();
             // Hold Left Y for 0.6s -> toggle IN-VR pause/menu (NEVER calls session.end(), zero crashes!)
-            if (pressed(5)) {
+            if (vrPressed(btns, 5)) {
               state.yHold += dt;
               if (state.yHold > 0.6) {
                 state.yHold = 0;
@@ -803,7 +853,7 @@
             } else {
               state.yHold = 0;
             }
-            if (edge(3)) { try { state.hooks?.restartGrid?.(); } catch {} }
+            if ((vrPressed(btns, 3) && !prev[3])) { try { state.hooks?.restartGrid?.(); } catch {} }
             if (stickX && !state.stickSteer) state.stickSteer = stickX;
           }
 
@@ -811,7 +861,7 @@
           perfPrev.length = btns.length;
           for (let i = 0; i < btns.length; i++) { const b = btns[i]; perfPrev[i] = !!(b?.pressed || (b?.value ?? 0) > 0.5); }
 
-          const grabHeld = pressed(1);
+          const grabHeld = vrPressed(btns, 1);
           const gs = state.grab[side];
           let near = false;
 
@@ -826,8 +876,8 @@
             hs.valid = true;
             hs.x = tmpV.x; hs.y = tmpV.y; hs.z = tmpV.z;
             hs.qx = po.x; hs.qy = po.y; hs.qz = po.z; hs.qw = po.w;
-            hs.grip = value(1);
-            hs.trigger = value(0);
+            hs.grip = vrValue(btns, 1);
+            hs.trigger = vrValue(btns, 0);
 
             tmpLocal.copy(tmpV).sub(wheelCenter).applyQuaternion(invWheelTilt);
             const radial = Math.hypot(tmpLocal.x, tmpLocal.y);
@@ -838,7 +888,7 @@
             // TRUE physical poke-touch for Pioneer stereo buttons (just touch with your hand, no button press needed!)
             if (state.radioCool > 0) state.radioCool -= dt;
             if (side === "right" && state.radioPanel && state.radioBtns.length === 3) {
-              const _cmds = ["prev", "toggle", "next"];
+              const _cmds = vrRadioCommands;
               let _hitIdx = -1;
               for (let _bi = 0; _bi < 3; _bi++) {
                 const _bm = state.radioBtns[_bi];
@@ -958,7 +1008,7 @@
           }
         }
 
-        for (const side of ["left", "right"]) {
+        for (const side of vrSides) {
           if (!seen[side]) {
             state.grab[side].on = false;
             if (state.hands[side]) state.hands[side].valid = false;
@@ -991,9 +1041,9 @@
         if (state.carSelectStickCool > 0) state.carSelectStickCool -= dt;
         if (state.carSelectPanel) state.carSelectPanel.visible = !!state.carSelectOpen;
         if (state.carSelectOpen) {
-          for (const _sc of (state.session?.inputSources || [])) {
+          for (const _sc of (state.session?.inputSources || vrEmpty)) {
             if (_sc.handedness === "left") {
-              const _ax = _sc.gamepad?.axes || [];
+              const _ax = _sc.gamepad?.axes || vrEmpty;
               const _sx = Math.abs(_ax[2] ?? 0) > 0.45 ? _ax[2] : (Math.abs(_ax[0] ?? 0) > 0.45 ? _ax[0] : 0);
               if (_sx !== 0 && state.carSelectStickCool <= 0) {
                 state.carSelectStickCool = 0.35;
@@ -1001,7 +1051,7 @@
                 pulse(_sc, 0.4, 35);
               }
             } else if (_sc.handedness === "right") {
-              const _b = _sc.gamepad?.buttons || [];
+              const _b = _sc.gamepad?.buttons || vrEmpty;
               if ((_b[0]?.value ?? 0) > 0.5 || _b[4]?.pressed) {
                 state.carSelectOpen = false;
                 if (state.carSelectPanel) state.carSelectPanel.visible = false;
@@ -1035,61 +1085,20 @@
           state.pauseTrigPrev = { left: true, right: true };
           state.drawPauseMenu?.();
         }
-        const _execPauseCmd = (cmd) => {
-          state.pauseCool = 0.35;
-          if (cmd === "resume") {
-            try { state.hooks?.pause?.(); } catch {}
-          } else if (cmd === "restart") {
-            state.wheelAngle = 0;
-            state.hbGrab.on = false;
-            state.shiftGrab.on = false;
-            try { state.hooks?.restartGrid?.(); } catch {}
-          } else if (cmd === "gearbox") {
-            try { state.hooks?.toggleGearbox?.(); } catch {}
-            state.drawPauseMenu?.();
-            say(state.hooks?.getManual?.() ? "КПП: МЕХАНИКА (MT)" : "КПП: АВТОМАТ (AT)", 1800);
-          } else if (cmd === "wipe") {
-            try { state.hooks?.driverWipe?.(); } catch {}
-          } else if (cmd === "switchTrack") {
-            const _target = "./minus-34-fire.html?autovr=1&t=" + Date.now() + "&car=" + encodeURIComponent(state.carKind || "e34");
-            const _s = state.session;
-            say("Смена трассы…", 2500);
-            setTimeout(() => {
-              try { if (_s) _s.end().catch(() => {}); } catch {}
-              setTimeout(() => { location.replace(_target); }, 450);
-            }, 60);
-            return;
-          } else if (cmd === "carToggle") {
-            applyCarChoice(state.carKind === "e34" ? "sorento" : "e34");
-            state.drawPauseMenu?.();
-            return;
-          } else if (cmd === "garage") {
-            state.wheelAngle = 0;
-            state.hbGrab.on = false;
-            state.shiftGrab.on = false;
-            state.grab.left.on = state.grab.right.on = false;
-            try { if (state.hooks?.getMode?.() === "pause") state.hooks?.pause?.(); } catch {}
-            if (state.pausePanel) state.pausePanel.visible = false;
-            state.garageOpen = true;
-            state.garageCool = 0.45;
-            state.garageTrigPrev = { left: true, right: true };
-            ensureGarageScene();
-            drawGarageBoard();
-          }
-        };
+
         if (_curMode === "pause") {
           // Freeze driving input while inside pause menu
           throttle = 0; brake = 0; handbrake = 0;
           let _stickDir = 0;
           let _trigClick = false;
-          for (const _sc of (state.session?.inputSources || [])) {
+          for (const _sc of (state.session?.inputSources || vrEmpty)) {
             const _sd = _sc.handedness;
             if (_sd !== "left" && _sd !== "right") continue;
-            const _ax = _sc.gamepad?.axes || [];
+            const _ax = _sc.gamepad?.axes || vrEmpty;
             const _sy = Math.abs(_ax[3] ?? 0) > 0.45 ? _ax[3] : (Math.abs(_ax[1] ?? 0) > 0.45 ? _ax[1] : 0);
             if (_sy > 0.45) _stickDir = 1;
             else if (_sy < -0.45) _stickDir = -1;
-            const _b = _sc.gamepad?.buttons || [];
+            const _b = _sc.gamepad?.buttons || vrEmpty;
             const _tr = (_b[0]?.value ?? 0) > 0.55 || !!_b[0]?.pressed;
             if (_tr && !state.pauseTrigPrev[_sd]) _trigClick = true;
             state.pauseTrigPrev[_sd] = _tr;
@@ -1099,19 +1108,19 @@
             const _n = state.pauseBtns.length;
             state.pauseSel = (state.pauseSel + _stickDir + _n) % _n;
             state.drawPauseMenu?.();
-            for (const _sc of (state.session?.inputSources || [])) pulse(_sc, 0.25, 25);
+            for (const _sc of (state.session?.inputSources || vrEmpty)) pulse(_sc, 0.25, 25);
           }
           if (state.pauseCool <= 0) {
             if (_trigClick && state.pauseBtns[state.pauseSel]) {
               const _cmd = state.pauseBtns[state.pauseSel].userData?.cmd;
-              for (const _sc of (state.session?.inputSources || [])) pulse(_sc, 0.45, 40);
-              _execPauseCmd(_cmd);
+              for (const _sc of (state.session?.inputSources || vrEmpty)) pulse(_sc, 0.45, 40);
+              execPauseCmd(_cmd);
             } else {
               // Quick shortcuts: Right A resumes, Left X restarts
-              const _anyA = (state.session?.inputSources || []).some((sc) => sc.handedness === "right" && sc.gamepad?.buttons?.[4]?.pressed);
-              const _anyX = (state.session?.inputSources || []).some((sc) => sc.handedness === "left" && sc.gamepad?.buttons?.[4]?.pressed);
-              if (_anyA) _execPauseCmd("resume");
-              else if (_anyX) _execPauseCmd("restart");
+              const _anyA = (state.session?.inputSources || vrEmpty).some((sc) => sc.handedness === "right" && sc.gamepad?.buttons?.[4]?.pressed);
+              const _anyX = (state.session?.inputSources || vrEmpty).some((sc) => sc.handedness === "left" && sc.gamepad?.buttons?.[4]?.pressed);
+              if (_anyA) execPauseCmd("resume");
+              else if (_anyX) execPauseCmd("restart");
             }
             // Keep physical poke-touch on pause buttons working too
             const _rh = state.hands.right;
@@ -1127,7 +1136,7 @@
               }
               if (_pHit >= 0 && !state.pauseTouched) {
                 state.pauseTouched = true;
-                _execPauseCmd(state.pauseBtns[_pHit].userData?.cmd);
+                execPauseCmd(state.pauseBtns[_pHit].userData?.cmd);
               } else if (_pHit < 0) {
                 state.pauseTouched = false;
               }
@@ -1140,12 +1149,12 @@
         }
         // In crash / finish mode: ANY face button or Trigger restarts cleanly; B/Y exits VR to HTML menu!
         if (_curMode === "crash" || _curMode === "done") {
-          const _rPrev = state.prevButtons.right || [];
-          const _lPrev = state.prevButtons.left || [];
+          const _rPrev = state.prevButtons.right || vrEmpty;
+          const _lPrev = state.prevButtons.left || vrEmpty;
           const _wantRestart = state.crashCooldown <= 0 && (
             throttle > 0.5 ||
-            (state.session?.inputSources || []).some((sc) => {
-              const b = sc.gamepad?.buttons || [];
+            (state.session?.inputSources || vrEmpty).some((sc) => {
+              const b = sc.gamepad?.buttons || vrEmpty;
               return !!(b[4]?.pressed || b[3]?.pressed);
             })
           );
@@ -1159,7 +1168,7 @@
           }
           // Pressing BOTH B and Y together exits VR back to flat menu
           let perfBY = 0;
-          for (const sc of (state.session?.inputSources || [])) if (sc.gamepad?.buttons?.[5]?.pressed && ++perfBY === 2) break;
+          for (const sc of (state.session?.inputSources || vrEmpty)) if (sc.gamepad?.buttons?.[5]?.pressed && ++perfBY === 2) break;
           const _bothBY = perfBY >= 2;
           if (_bothBY) {
             state.crashCooldown = 1.2;
